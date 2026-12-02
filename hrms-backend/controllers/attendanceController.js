@@ -128,11 +128,12 @@ class AttendanceController {
       const isDeptManager = allRoles.includes('department_manager');
 
       // Phan quyen xem lich su cham cong:
-      // - Admin & HR: Xem duoc bat ky ai
+      // - Admin & HR: Xem duoc bat ky ai (hoac toan bo neu khong truyen employeeId)
       // - Truong phong: Xem duoc nhan vien cung phong ban
-      // - Nhan vien: Chi xem duoc cua chinh minh
+      // - Nhan vien / Ke toan: Chi xem duoc cua chinh minh
+      let deptFilterForManager = null;
       if (isAdmin || isHR) {
-        employeeId = employeeId || req.user.id;
+        // Giữ nguyên employeeId (nếu undefined thì xem toàn bộ nhân viên để tìm kiếm trên UI)
       } else if (isDeptManager) {
         if (employeeId && employeeId !== req.user.id) {
           const targetEmp = await Employee.findByPk(employeeId, { attributes: ['id', 'department'] });
@@ -141,8 +142,12 @@ class AttendanceController {
               message: 'Trưởng phòng chỉ có thể xem lịch sử chấm công của nhân viên thuộc phòng ban mình quản lý' 
             });
           }
-        } else {
-          employeeId = req.user.id;
+        } else if (!employeeId) {
+          if (req.user.department) {
+            deptFilterForManager = req.user.department;
+          } else {
+            employeeId = req.user.id;
+          }
         }
       } else {
         employeeId = req.user.id;
@@ -167,16 +172,15 @@ class AttendanceController {
         return res.status(400).json({ message: 'Tháng không hợp lệ' });
       }
 
-      // Tạo ngày bắt đầu và kết thúc của tháng
-      const startDate = new Date(year, month - 1, 1);
-      const endDate = new Date(year, month, 0); // Ngày cuối cùng của tháng
+      // Tạo ngày bắt đầu và kết thúc của tháng (Chuẩn múi giờ YYYY-MM-DD không bị lệch lùi ngày)
+      const padMonth = String(month).padStart(2, '0');
+      const lastDay = new Date(year, month, 0).getDate();
+      const startDateStr = `${year}-${padMonth}-01`;
+      const endDateStr = `${year}-${padMonth}-${String(lastDay).padStart(2, '0')}`;
       
       const whereClause = {
         date: {
-          [Op.between]: [
-            startDate.toISOString().split('T')[0],
-            endDate.toISOString().split('T')[0]
-          ]
+          [Op.between]: [startDateStr, endDateStr]
         }
       };
       
@@ -205,77 +209,82 @@ class AttendanceController {
         include: [{
           model: Employee,
           as: 'employee',
-          attributes: ['id', 'fullName', 'code', 'department']
+          attributes: ['id', 'fullName', 'code', 'department'],
+          ...(deptFilterForManager ? { where: { department: deptFilterForManager } } : {})
         }],
         order: [['date', 'DESC']],
       });
 
+      // Loai bo ban ghi ao cũ (status Present, checkInTime null, notes 'Nghỉ phép được duyệt%') để hiển thị đúng trạng thái 'Leave'
+      const physicalRecords = records.filter(r => !(r.status === 'Present' && !r.checkInTime && r.notes && r.notes.startsWith('Nghỉ phép được duyệt')));
+
       // Lấy danh sách phép được duyệt trong tháng để đưa vào lịch
       const { Leave } = require('../models');
-      const startDateStr = startDate.toISOString().split('T')[0];
-      const endDateStr = endDate.toISOString().split('T')[0];
       
-      let leaveWhere = { status: 'Approved' };
+      let leaveWhere = { 
+        status: 'Approved',
+        // Tìm tất cả các đơn nghỉ có giao nhau với khoảng thời gian tháng [startDateStr, endDateStr]
+        [Op.and]: [
+          { startDate: { [Op.lte]: endDateStr } },
+          { endDate: { [Op.gte]: startDateStr } }
+        ]
+      };
       if (employeeId) {
         leaveWhere.employeeId = employeeId;
       }
-      // Tìm các đơn nghỉ có giao nhau với tháng đang xem
-      leaveWhere[Op.or] = [
-        { startDate: { [Op.between]: [startDateStr, endDateStr] } },
-        { endDate: { [Op.between]: [startDateStr, endDateStr] } },
-        { 
-          [Op.and]: [
-            { startDate: { [Op.lt]: startDateStr } },
-            { endDate: { [Op.gt]: endDateStr } }
-          ]
-        }
-      ];
 
       const leaves = await Leave.findAll({
         where: leaveWhere,
         include: [{
           model: Employee,
           as: 'employee',
-          attributes: ['id', 'fullName', 'code', 'department']
+          attributes: ['id', 'fullName', 'code', 'department'],
+          ...(deptFilterForManager ? { where: { department: deptFilterForManager } } : {})
         }]
       });
 
-      // Tạo các bản ghi giả (dummy records) cho những ngày nghỉ
+      // Tạo các bản ghi giả (dummy records) cho những ngày nghỉ phép
+      // Dùng Set theo key `${employeeId}_${date}` để chống gối lịch/trùng lặp cho từng nhân viên
+      const processedDates = new Set(physicalRecords.map(r => `${r.employeeId}_${r.date}`));
       const leaveRecords = [];
-      for (const leave of leaves) {
-        const start = new Date(leave.startDate);
-        const end = new Date(leave.endDate);
-        
-        // Cắt bớt phần thời gian ra khỏi tháng hiện tại (nếu nghỉ vắt qua tháng)
-        const monthStart = new Date(startDateStr);
-        const monthEnd = new Date(endDateStr);
-        
-        let current = start < monthStart ? monthStart : start;
-        const max = end > monthEnd ? monthEnd : end;
 
-        while (current <= max) {
-          const currentDateStr = current.toISOString().split('T')[0];
-          
-          // Kiểm tra xem ngày này đã có trong records chấm công chưa
-          const exists = records.find(r => r.date === currentDateStr && r.employeeId === leave.employeeId);
-          if (!exists) {
+      for (const leave of leaves) {
+        const leaveStartStr = getVietnamDate(leave.startDate);
+        const leaveEndStr = getVietnamDate(leave.endDate);
+
+        // Giới hạn trong phạm vi tháng đang xem
+        const effectiveStartStr = leaveStartStr < startDateStr ? startDateStr : leaveStartStr;
+        const effectiveEndStr = leaveEndStr > endDateStr ? endDateStr : leaveEndStr;
+
+        const [sY, sM, sD] = effectiveStartStr.split('-').map(Number);
+        const [eY, eM, eD] = effectiveEndStr.split('-').map(Number);
+
+        // Dùng 12:00:00 trưa để tuyệt đối không bị lệch múi giờ UTC/GMT+7 khi lặp ngày
+        const cur = new Date(sY, sM - 1, sD, 12, 0, 0);
+        const end = new Date(eY, eM - 1, eD, 12, 0, 0);
+
+        while (cur <= end) {
+          const curDateStr = getVietnamDate(cur);
+          const dateKey = `${leave.employeeId}_${curDateStr}`;
+          if (!processedDates.has(dateKey)) {
+            processedDates.add(dateKey);
             leaveRecords.push({
-              id: 'leave-' + leave.id + '-' + currentDateStr,
-              date: currentDateStr,
+              id: `leave-${leave.id}-${curDateStr}`,
+              date: curDateStr,
               employeeId: leave.employeeId,
               status: 'Leave', // Trạng thái đặc biệt cho Nghỉ phép
-              checkInTime: leave.startDate,
-              checkOutTime: leave.endDate,
-              notes: 'Nghỉ phép: ' + leave.reason,
+              checkInTime: null,
+              checkOutTime: null,
+              notes: `Nghỉ phép: ${leave.reason || leave.leaveType || 'Có phép'}`,
               employee: leave.employee
             });
           }
-          current.setDate(current.getDate() + 1);
+          cur.setDate(cur.getDate() + 1);
         }
       }
 
-      // Gộp hai danh sách và sắp xếp lại
-      const allRecords = [...records.map(r => r.toJSON()), ...leaveRecords].sort((a, b) => new Date(b.date) - new Date(a.date));
+      // Gộp hai danh sách và sắp xếp lại theo ngày giảm dần
+      const allRecords = [...physicalRecords.map(r => r.toJSON()), ...leaveRecords].sort((a, b) => new Date(b.date) - new Date(a.date));
 
       res.status(200).json({ records: allRecords });
     } catch (error) {
@@ -292,12 +301,17 @@ class AttendanceController {
       const { getPagination } = require('../utils/pagination');
       const { isPaginated, page, limit, offset } = getPagination(req, 10, 100);
 
+      const userRoles = Array.isArray(req.user.roles) ? req.user.roles : (req.user.role ? [req.user.role] : []);
+      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
+      const empWhere = (isDeptManager && req.user.department) ? { department: req.user.department } : undefined;
+
       const queryOptions = {
         where: { date: targetDate },
         include: [{
           model: Employee,
           as: 'employee',
           attributes: ['id', 'fullName', 'code', 'department'],
+          ...(empWhere ? { where: empWhere } : {})
         }],
         order: [['checkInTime', 'ASC']],
       };
@@ -532,12 +546,13 @@ class AttendanceController {
 
       const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
 
-      const { Op } = require('sequelize');
-      const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1;
-      const startDate = new Date(currentYear, currentMonth - 1, 1).toISOString().split('T')[0];
-      const endDate = new Date(currentYear, currentMonth, 0).toISOString().split('T')[0];
+      const todayStr = getVietnamDate();
+      const [currentYearStr, currentMonthStr] = todayStr.split('-');
+      const currentYear = Number(currentYearStr);
+      const currentMonth = Number(currentMonthStr);
+      const lastDay = new Date(currentYear, currentMonth, 0).getDate();
+      const startDate = `${currentYearStr}-${currentMonthStr}-01`;
+      const endDate = `${currentYearStr}-${currentMonthStr}-${String(lastDay).padStart(2, '0')}`;
 
       const empWhere = (isDeptManager && req.user.department) ? { department: req.user.department } : undefined;
 
@@ -553,8 +568,6 @@ class AttendanceController {
           ...(empWhere ? { where: empWhere } : {})
         }]
       });
-
-      const todayStr = getVietnamDate();
 
       // Nhóm theo nhân viên
       const statsMap = {};
@@ -605,12 +618,13 @@ class AttendanceController {
         }
       }
 
-      const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1;
-      const startDate = new Date(currentYear, currentMonth - 1, 1).toISOString().split('T')[0];
-      const endDate = new Date(currentYear, currentMonth, 0).toISOString().split('T')[0];
-      const todayStrLocal = now.toISOString().split('T')[0];
+      const todayStrLocal = getVietnamDate();
+      const [currentYearStr, currentMonthStr] = todayStrLocal.split('-');
+      const currentYear = Number(currentYearStr);
+      const currentMonth = Number(currentMonthStr);
+      const lastDay = new Date(currentYear, currentMonth, 0).getDate();
+      const startDate = `${currentYearStr}-${currentMonthStr}-01`;
+      const endDate = `${currentYearStr}-${currentMonthStr}-${String(lastDay).padStart(2, '0')}`;
 
       const monthStats = await Attendance.findAll({
         where: {
@@ -646,7 +660,7 @@ class AttendanceController {
       }
 
       // Gửi Telegram Bot
-      const { telegramBot } = require('../services/telegramBot');
+      const telegramBot = require('../services/telegramBot');
       if (telegramBot && typeof telegramBot.notifyUserAction === 'function') {
         telegramBot.notifyUserAction(employeeId, `🚨 <b>CẢNH BÁO VI PHẠM CHẤM CÔNG (QUẢN TRỊ VIÊN NHẮC NHỞ)</b>\n${warningMsg}\nVui lòng chú ý thời gian làm việc để không ảnh hưởng đến đánh giá thi đua!`);
       }

@@ -23,7 +23,8 @@ export const formatCurrency = (value: number | string | null | undefined): strin
  */
 export const parseCurrency = (value: string): number => {
   if (!value) return 0;
-  const cleanValue = value.replace(/[^\d.-]/g, '');
+  // Loại bỏ dấu phân cách hàng nghìn (., , hoặc khoảng trắng) để "1.000.000" -> 1000000
+  const cleanValue = value.replace(/[^\d-]/g, '');
   return parseFloat(cleanValue) || 0;
 };
 

@@ -166,8 +166,9 @@ const startServer = async () => {
     app.set('io', io);
     global.io = io; // Expose io globally cho Queue Service
 
-    // Khởi tạo AI Queue Worker
+    // Khởi tạo AI Queue Worker & Elasticsearch Sync Queue Worker
     require('./services/aiQueueService');
+    require('./services/elasticQueueService');
 
     // Bắt đầu chạy Telegram Bot
     require('./services/telegramBot');
@@ -319,7 +320,9 @@ const startServer = async () => {
         try {
           const { Attendance, AttendanceExplanation, Employee } = require('./models');
           const now = new Date();
-          const yesterday = new Date(now - 86400000).toISOString().split('T')[0];
+          const { getVietnamDate } = require('./utils/dateUtils');
+          const todayVN = getVietnamDate(now);
+          const yesterday = getVietnamDate(new Date(now.getTime() - 86400000));
           const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
           const ioInstance = app.get('io');
           
@@ -366,8 +369,10 @@ const startServer = async () => {
           }
           
           // 2. Quét tháng: ai đi muộn ≥3 lần → gửi email cảnh báo tổng hợp
-          const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-          const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
+          const [vnYearStr, vnMonthStr] = todayVN.split('-');
+          const vnLastDay = new Date(parseInt(vnYearStr, 10), parseInt(vnMonthStr, 10), 0).getDate();
+          const startOfMonth = `${vnYearStr}-${vnMonthStr}-01`;
+          const endOfMonth = `${vnYearStr}-${vnMonthStr}-${String(vnLastDay).padStart(2, '0')}`;
           
           const allLateRecords = await Attendance.findAll({
             where: { status: 'Late', date: { [require('sequelize').Op.between]: [startOfMonth, endOfMonth] } },
@@ -385,7 +390,7 @@ const startServer = async () => {
           });
           
           // Gửi cảnh báo cho ai ≥3 lần
-          const month = now.getMonth() + 1;
+          const month = parseInt(vnMonthStr, 10);
           for (const [empId, data] of Object.entries(lateMap)) {
             if (data.count >= 3 && data.employee.email) {
               transporter.sendMail({

@@ -1,18 +1,7 @@
 const { Employee, Attendance, Payroll, Leave, SecurityViolation } = require('../models');
 const { Op, fn, col, literal } = require('sequelize');
 const { GoogleGenAI } = require('@google/genai');
-
-// Helper lay chuoi ngay YYYY-MM-DD chuan theo mui gio Viet Nam (Asia/Ho_Chi_Minh - UTC+7)
-// Giai quyet triet de loi toISOString() quy doi ve UTC khien dateStr bi lui 1 ngay truoc 07:00 sang
-function getVietnamDate(date = new Date()) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  });
-  return formatter.format(date);
-}
+const { getVietnamDate } = require('../utils/dateUtils');
 
 // Controller phan tich du lieu va thong ke bao cao toan he thong HRMS
 class AnalyticsController {
@@ -20,10 +9,22 @@ class AnalyticsController {
   static async getOverview(req, res) {
     try {
       const today = getVietnamDate();
+      const nonSyntheticLeaveFilter = {
+        [Op.or]: [
+          { notes: null },
+          { notes: { [Op.notLike]: 'Nghỉ phép được duyệt%' } }
+        ]
+      };
 
       const [totalEmployees, presentToday, lateToday, onLeaveToday] = await Promise.all([
         Employee.count({ where: { isDeleted: false, status: 'active' } }),
-        Attendance.count({ where: { date: today, status: { [Op.in]: ['Present', 'Late', 'Half-day'] } } }),
+        Attendance.count({
+          where: {
+            date: today,
+            status: { [Op.in]: ['Present', 'Late', 'Half-day'] },
+            ...nonSyntheticLeaveFilter
+          }
+        }),
         Attendance.count({ where: { date: today, status: 'Late' } }),
         Leave.count({
           where: {
@@ -42,7 +43,7 @@ class AnalyticsController {
         lateToday,
         onLeaveToday,
         absentToday: absentToday > 0 ? absentToday : 0,
-        attendanceRate: totalEmployees > 0 ? Math.round((presentToday / totalEmployees) * 100) : 0,
+        attendanceRate: totalEmployees > 0 ? Math.min(100, Math.round((presentToday / totalEmployees) * 100)) : 0,
       });
     } catch (error) {
       console.error('Analytics overview error:', error);
@@ -81,11 +82,15 @@ class AnalyticsController {
       const minDate = workingDates[0].dateStr;
       const maxDate = workingDates[workingDates.length - 1].dateStr;
 
-      // 1 Query duy nhat tong hop toan bo so lieu cham cong trong dai ngay lam viec
+      // 1 Query duy nhat tong hop toan bo so lieu cham cong trong dai ngay lam viec (loai tru ban ghi ao nghi phep)
       const attendanceCounts = await Attendance.findAll({
         where: {
           date: { [Op.between]: [minDate, maxDate] },
-          status: { [Op.in]: ['Present', 'Late', 'Absent', 'Half-day'] }
+          status: { [Op.in]: ['Present', 'Late', 'Absent', 'Half-day'] },
+          [Op.or]: [
+            { notes: null },
+            { notes: { [Op.notLike]: 'Nghỉ phép được duyệt%' } }
+          ]
         },
         attributes: [
           'date',
@@ -132,29 +137,44 @@ class AnalyticsController {
     }
   }
 
-  // Ham nay dung de tinh tong chi phi luong, lam them gio OT va khau tru theo tung thang trong nam
+  // Ham nay dung de tinh tong chi phi luong, lam them gio OT va khau tru theo tung thang trong nam (1 Query duy nhat)
   static async getPayrollSummary(req, res) {
     try {
-      const year = parseInt(req.query.year) || new Date().getFullYear();
-      const months = [];
+      const todayVN = getVietnamDate();
+      const currentVNYear = Number(todayVN.split('-')[0]);
+      const year = parseInt(req.query.year) || currentVNYear;
 
+      const allPayrolls = await Payroll.findAll({
+        where: { periodYear: year },
+        attributes: ['periodMonth', 'netSalary', 'overtimePay', 'deductions', 'baseSalary'],
+        raw: true
+      });
+
+      const byMonth = {};
       for (let m = 1; m <= 12; m++) {
-        const payrolls = await Payroll.findAll({
-          where: { periodYear: year, periodMonth: m },
-          attributes: ['netSalary', 'overtimePay', 'deductions', 'baseSalary'],
-        });
+        byMonth[m] = { totalNet: 0, totalOT: 0, totalDeduct: 0, headcount: 0 };
+      }
 
-        const totalNet    = payrolls.reduce((s, p) => s + parseFloat(p.netSalary > 0 ? p.netSalary : (p.baseSalary || 0)), 0);
-        const totalOT     = payrolls.reduce((s, p) => s + parseFloat(p.overtimePay || 0), 0);
-        const totalDeduct = payrolls.reduce((s, p) => s + parseFloat(p.deductions  || 0), 0);
+      allPayrolls.forEach(p => {
+        const m = parseInt(p.periodMonth, 10);
+        if (!byMonth[m]) return;
+        const net = parseFloat(p.netSalary > 0 ? p.netSalary : (p.baseSalary || 0));
+        byMonth[m].totalNet += net;
+        byMonth[m].totalOT += parseFloat(p.overtimePay || 0);
+        byMonth[m].totalDeduct += parseFloat(p.deductions || 0);
+        byMonth[m].headcount++;
+      });
 
+      const months = [];
+      for (let m = 1; m <= 12; m++) {
+        const d = byMonth[m];
         months.push({
           month: m,
           label: `T${m}`,
-          totalNet:    Math.round((totalNet / 1_000_000) * 10) / 10, // Don vi: trieu VND
-          totalOT:     Math.round((totalOT / 1_000_000) * 10) / 10,
-          totalDeduct: Math.round((totalDeduct / 1_000_000) * 10) / 10,
-          headcount: payrolls.length,
+          totalNet: Math.round((d.totalNet / 1_000_000) * 10) / 10,
+          totalOT: Math.round((d.totalOT / 1_000_000) * 10) / 10,
+          totalDeduct: Math.round((d.totalDeduct / 1_000_000) * 10) / 10,
+          headcount: d.headcount,
         });
       }
 
@@ -169,11 +189,13 @@ class AnalyticsController {
   // TOI UU: Loai bo N+1 query loop, tinh toan theo mui gio Viet Nam
   static async getDepartmentAttendance(req, res) {
     try {
-      const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth();
-      const startDate = getVietnamDate(new Date(currentYear, currentMonth, 1));
-      const endDate   = getVietnamDate(new Date(currentYear, currentMonth + 1, 0));
+      const todayVN = getVietnamDate();
+      const [yearStr, monthStr] = todayVN.split('-');
+      const currentYear = Number(yearStr);
+      const currentMonth = Number(monthStr); // 1-12
+      const lastDay = new Date(currentYear, currentMonth, 0).getDate();
+      const startDate = `${yearStr}-${monthStr}-01`;
+      const endDate = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`;
 
       const employees = await Employee.findAll({
         where: { isDeleted: false, status: 'active' },
@@ -198,6 +220,10 @@ class AnalyticsController {
             employeeId: { [Op.in]: empIds },
             date: { [Op.between]: [startDate, endDate] },
             status: { [Op.in]: ['Present', 'Late', 'Half-day'] },
+            [Op.or]: [
+              { notes: null },
+              { notes: { [Op.notLike]: 'Nghỉ phép được duyệt%' } }
+            ]
           },
           attributes: [
             'employeeId',
@@ -217,9 +243,8 @@ class AnalyticsController {
 
       // Tính số ngày làm việc trong tháng (tru T7, CN)
       let workingDays = 0;
-      const lastDay = new Date(currentYear, currentMonth + 1, 0).getDate();
       for (let day = 1; day <= lastDay; day++) {
-        const d = new Date(currentYear, currentMonth, day);
+        const d = new Date(currentYear, currentMonth - 1, day, 12, 0, 0);
         if (d.getDay() !== 0 && d.getDay() !== 6) workingDays++;
       }
 
@@ -229,6 +254,7 @@ class AnalyticsController {
         return {
           department: name,
           totalEmployees: data.total,
+          headcount: data.total,
           presentDays: data.present,
           rate: Math.min(100, rate),
         };
@@ -237,6 +263,50 @@ class AnalyticsController {
       res.json(results);
     } catch (error) {
       console.error('Department attendance error:', error);
+      res.status(500).json({ message: 'Lỗi server', error: error.message });
+    }
+  }
+
+  // Ham nay dung de thong ke co cau don xin nghi phep theo loai (Annual, Sick, Personal, Unpaid)
+  static async getLeaveStats(req, res) {
+    try {
+      const todayVN = getVietnamDate();
+      const currentYear = Number(todayVN.split('-')[0]);
+      const yearStart = `${currentYear}-01-01`;
+      const yearEnd = `${currentYear}-12-31`;
+
+      const counts = await Leave.findAll({
+        where: {
+          status: { [Op.in]: ['Approved', 'Pending', 'Pending_HR', 'Pending_Admin'] },
+          startDate: { [Op.lte]: yearEnd },
+          endDate: { [Op.gte]: yearStart }
+        },
+        attributes: [
+          'leaveType',
+          [fn('COUNT', col('id')), 'count']
+        ],
+        group: ['leaveType'],
+        raw: true
+      });
+
+      const meta = {
+        Annual: { name: 'Phép năm', color: '#6366f1' },
+        Sick: { name: 'Nghỉ ốm', color: '#f59e0b' },
+        Personal: { name: 'Việc riêng', color: '#10b981' },
+        Unpaid: { name: 'Không lương', color: '#ef4444' }
+      };
+
+      const result = counts
+        .map(c => ({
+          name: meta[c.leaveType]?.name || c.leaveType,
+          value: parseInt(c.count, 10) || 0,
+          color: meta[c.leaveType]?.color || '#64748b'
+        }))
+        .filter(item => item.value > 0);
+
+      res.json(result);
+    } catch (error) {
+      console.error('Leave stats error:', error);
       res.status(500).json({ message: 'Lỗi server', error: error.message });
     }
   }
@@ -273,12 +343,12 @@ class AnalyticsController {
       promptData += `- Tổng số người đi muộn hôm nay: ${lateTodayRecords.length}\n`;
       if (lateTodayRecords.length > 0) {
         promptData += `- Các phòng ban có người đi muộn hôm nay: ${JSON.stringify(deptLate)}\n`;
-        promptData += `- Danh sách chi tiết người đi muộn hôm nay: ${lateTodayRecords.map(r => r.employee.fullName + ' (' + r.employee.email + ')').join(', ')}\n`;
+        promptData += `- Danh sách chi tiết người đi muộn hôm nay: ${lateTodayRecords.filter(r => r.employee).map(r => r.employee.fullName + ' (' + (r.employee.email || 'N/A') + ')').join(', ')}\n`;
       }
       
       promptData += `- Tổng số vi phạm bảo mật đang chờ xử lý (Pending/Submitted): ${pendingViolations.length}\n`;
       if (pendingViolations.length > 0) {
-        promptData += `- Danh sách người vi phạm bảo mật: ${pendingViolations.map(v => v.employee.fullName + ' (' + v.employee.email + ') - ' + v.blockedCount + ' lần chặn').join(', ')}\n`;
+        promptData += `- Danh sách người vi phạm bảo mật: ${pendingViolations.filter(v => v.employee).map(v => v.employee.fullName + ' (' + (v.employee.email || 'N/A') + ') - ' + v.blockedCount + ' lần chặn').join(', ')}\n`;
       }
 
       const apiKey = process.env.GEMINI_API_KEY;

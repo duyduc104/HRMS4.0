@@ -1,5 +1,7 @@
 const { AdvanceRequest, Employee, Payroll, Salary, ScheduledEvent } = require('../models');
+const { Op } = require('sequelize');
 const { getPagination, formatPaginatedResponse } = require('../utils/pagination');
+const { getVietnamDate } = require('../utils/dateUtils');
 
 class AdvanceRequestController {
   // Ham nay dung de lay danh sach cac yeu cau tam ung luong cua chinh nhan vien dang dang nhap (Ho tro phan trang)
@@ -99,34 +101,41 @@ class AdvanceRequestController {
         return res.status(400).json({ message: 'Số tiền tạm ứng phải là một số dương hợp lệ' });
       }
 
-      const targetMonth = parseInt(periodMonth) || (new Date().getMonth() + 1);
-      const targetYear = parseInt(periodYear) || new Date().getFullYear();
+      const todayVN = getVietnamDate();
+      const [vnYearStr, vnMonthStr] = todayVN.split('-');
+      const targetMonth = parseInt(periodMonth) || parseInt(vnMonthStr, 10);
+      const targetYear = parseInt(periodYear) || parseInt(vnYearStr, 10);
 
       // Kiểm tra xem đã có đơn Pending trong cùng kỳ chưa
-      const existingPending = await AdvanceRequest.findOne({
+      const existingRequests = await AdvanceRequest.findAll({
         where: {
           employeeId: req.user.id,
           periodMonth: targetMonth,
           periodYear: targetYear,
-          status: 'Pending'
+          status: { [Op.in]: ['Pending', 'Approved'] }
         }
       });
 
+      const existingPending = existingRequests.find(r => r.status === 'Pending');
       if (existingPending) {
         return res.status(400).json({ 
           message: `Bạn đang có một yêu cầu tạm ứng lương tháng ${targetMonth}/${targetYear} đang chờ duyệt. Vui lòng chờ phê duyệt trước khi tạo yêu cầu mới.` 
         });
       }
 
-      // Kiểm tra hạn mức tạm ứng tối đa (chuẩn doanh nghiệp: tối đa 50% lương cơ bản)
+      // Kiểm tra hạn mức tạm ứng tối đa (chuẩn doanh nghiệp: tổng tạm ứng tháng <= 50% lương cơ bản)
       const salaryRecord = await Salary.findOne({ where: { employeeId: req.user.id } });
       const baseSalary = salaryRecord ? parseFloat(salaryRecord.baseSalary) : 15000000;
       const maxAdvanceLimit = baseSalary * 0.5;
+      const alreadyApprovedAmount = existingRequests
+        .filter(r => r.status === 'Approved')
+        .reduce((sum, r) => sum + parseFloat(r.amount || 0), 0);
 
-      if (parsedAmount > maxAdvanceLimit) {
-        const formattedLimit = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(maxAdvanceLimit);
+      if (alreadyApprovedAmount + parsedAmount > maxAdvanceLimit) {
+        const remainingLimit = Math.max(0, maxAdvanceLimit - alreadyApprovedAmount);
+        const formattedLimit = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(remainingLimit);
         return res.status(400).json({ 
-          message: `Số tiền tạm ứng vượt quá hạn mức cho phép (tối đa 50% lương cơ bản, tương đương ${formattedLimit})` 
+          message: `Tổng số tiền tạm ứng tháng ${targetMonth}/${targetYear} vượt quá hạn mức 50% lương cơ bản. Hạn mức còn lại có thể ứng: ${formattedLimit}` 
         });
       }
 
@@ -188,9 +197,26 @@ class AdvanceRequestController {
         });
       }
 
-      // Tránh duyệt lặp (Idempotency)
-      if (request.status === 'Approved' && status === 'Approved') {
-        return res.status(400).json({ message: 'Yêu cầu ứng lương này đã được phê duyệt trước đó' });
+      // Tránh duyệt lặp hoặc sửa đơn đã xử lý
+      if (request.status !== 'Pending') {
+        return res.status(400).json({ message: `Yêu cầu ứng lương này đã ở trạng thái ${request.status}, không thể xử lý lại` });
+      }
+
+      // Nếu định duyệt, kiểm tra xem bảng lương kỳ đó đã chi trả (Paid) chưa
+      let existingPayroll = null;
+      if (status === 'Approved') {
+        existingPayroll = await Payroll.findOne({
+          where: {
+            employeeId: request.employeeId,
+            periodMonth: request.periodMonth,
+            periodYear: request.periodYear
+          }
+        });
+        if (existingPayroll && existingPayroll.status === 'Paid') {
+          return res.status(400).json({ 
+            message: `Bảng lương tháng ${request.periodMonth}/${request.periodYear} của nhân viên này đã được chi trả (Paid), không thể duyệt tạm ứng vào kỳ đã chốt!` 
+          });
+        }
       }
 
       const updateData = { 
@@ -205,22 +231,14 @@ class AdvanceRequestController {
 
       await request.update(updateData);
 
-      // Nếu Approved, cộng dồn số tiền vào bảng Payroll nếu đã có bản ghi
+      // Nếu Approved, cộng dồn số tiền vào bảng Payroll nếu đã có bản ghi (chưa Paid)
       if (status === 'Approved') {
-        let payroll = await Payroll.findOne({
-          where: {
-            employeeId: request.employeeId,
-            periodMonth: request.periodMonth,
-            periodYear: request.periodYear
-          }
-        });
-
-        if (payroll) {
-          const currentAdvance = parseFloat(payroll.advancePayment || 0);
+        if (existingPayroll) {
+          const currentAdvance = parseFloat(existingPayroll.advancePayment || 0);
           const newAdvance = currentAdvance + parseFloat(request.amount);
-          const newNetSalary = parseFloat(payroll.netSalary) - parseFloat(request.amount);
+          const newNetSalary = parseFloat(existingPayroll.netSalary) - parseFloat(request.amount);
           
-          await payroll.update({
+          await existingPayroll.update({
             advancePayment: newAdvance,
             netSalary: Math.max(0, newNetSalary)
           });
