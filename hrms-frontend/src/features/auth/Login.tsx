@@ -80,7 +80,7 @@ export function Login() {
   const handleFaceLogin = async () => {
 
     if (!username) {
-      toast.error('Vui lòng nhập Username trước khi quét khuôn mặt');
+      toast.error('Vui lòng nhập Tên đăng nhập hoặc Email trước khi quét khuôn mặt');
       return;
     }
     
@@ -182,7 +182,7 @@ export function Login() {
               <form className="space-y-4 animate-fade-in" onSubmit={handleLogin}>
               <Input
                 type="text"
-                placeholder="Tên đăng nhập"
+                placeholder="Tên đăng nhập hoặc Email"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 leftIcon={<User className="w-4 h-4" />}
@@ -220,7 +220,7 @@ export function Login() {
               <div className="py-6 flex flex-col items-center animate-fade-in space-y-4">
                 <Input
                   type="text"
-                  placeholder="Nhập tên đăng nhập trước khi quét"
+                  placeholder="Nhập tên đăng nhập hoặc Email trước khi quét"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   leftIcon={<User className="w-4 h-4" />}
@@ -300,7 +300,7 @@ export function Login() {
           <div className="bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden border border-border">
             <div className="bg-brand-600 p-6 text-white text-center relative">
               <button 
-                onClick={() => navigate('/')} 
+                onClick={() => setShowExtensionModal(false)} 
                 className="absolute top-4 right-4 p-2 bg-white/10 hover:bg-white/20 rounded-full transition-colors"
               >
                 <X className="w-5 h-5" />

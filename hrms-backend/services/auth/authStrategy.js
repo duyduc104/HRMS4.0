@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const { Op } = require('sequelize');
 const Employee = require('../../models/Employee');
 const Role = require('../../models/Role');
 const EmployeeExtensionRequirement = require('../../models/EmployeeExtensionRequirement');
@@ -34,14 +35,23 @@ class AuthStrategy {
 }
 
 class PasswordLoginStrategy extends AuthStrategy {
-  static async authenticate(username, password, extensionActive) {
+  static async authenticate(identifier, password, extensionActive) {
+    const cleanId = (identifier || '').trim();
+    if (!cleanId || !password) {
+      throw { status: 400, message: 'Vui lòng nhập đầy đủ tên đăng nhập/email và mật khẩu' };
+    }
     const user = await Employee.findOne({ 
-      where: { username },
+      where: {
+        [Op.or]: [
+          { username: cleanId },
+          { email: cleanId }
+        ]
+      },
       include: [{ model: Role, as: 'roles' }]
     });
 
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
-      throw { status: 401, message: 'Sai username hoặc mật khẩu' };
+      throw { status: 401, message: 'Sai tên đăng nhập/email hoặc mật khẩu' };
     }
 
     if (user.isDeleted || user.status === 'resigned' || user.status === 'inactive') {
@@ -62,18 +72,24 @@ class PasswordLoginStrategy extends AuthStrategy {
 }
 
 class FaceIDLoginStrategy extends AuthStrategy {
-  static async authenticate(username, faceVector, extensionActive) {
+  static async authenticate(identifier, faceVector, extensionActive) {
     if (!faceVector || !Array.isArray(faceVector) || faceVector.length === 0) {
       throw { status: 400, message: 'Dữ liệu khuôn mặt không hợp lệ' };
     }
 
+    const cleanId = (identifier || '').trim();
     const user = await Employee.findOne({ 
-      where: { username },
+      where: {
+        [Op.or]: [
+          { username: cleanId },
+          { email: cleanId }
+        ]
+      },
       include: [{ model: Role, as: 'roles' }]
     });
 
     if (!user) {
-      throw { status: 401, message: 'Không tìm thấy user' };
+      throw { status: 401, message: 'Không tìm thấy người dùng với tên đăng nhập hoặc email này' };
     }
 
     if (user.isDeleted || user.status === 'resigned' || user.status === 'inactive') {

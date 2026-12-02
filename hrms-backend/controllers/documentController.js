@@ -1,6 +1,8 @@
 const { Document, Employee } = require('../models');
 const { Op } = require('sequelize');
 const elasticService = require('../services/elasticService');
+const elasticQueueService = require('../services/elasticQueueService');
+const docAISessionService = require('../services/docAISessionService');
 const { GoogleGenAI } = require('@google/genai');
 const pdfParse = require('pdf-parse');
 const mammoth = require('mammoth');
@@ -46,7 +48,6 @@ function resolveDocumentFilePath(doc) {
 // - Kiem tra quyen phan lop chi tiet dua tren danh sach targetEmployees, targetRoles va targetDepartments
 function userCanAccessDocument(doc, user) {
   if (!doc) return false;
-  if (doc.visibility === 'PUBLIC') return true;
   
   const userRole = user.role ? user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
   const userRoles = (user.roles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
@@ -56,6 +57,10 @@ function userCanAccessDocument(doc, user) {
 
   if (allUserRoles.includes('admin')) return true;
   if (doc.senderId && doc.senderId.toString() === userId) return true; // Sender can always access
+
+  // Tài liệu chưa công bố (DRAFT / SCHEDULED) chỉ Admin hoặc người tạo mới được xem
+  if (doc.status && doc.status !== 'PUBLISHED') return false;
+  if (doc.visibility === 'PUBLIC') return true;
 
   const targetRoles = (doc.targetRoles || []).map(r => (typeof r === 'string' ? r : '').toLowerCase().replace(/\s+/g, '_'));
   const targetDepartments = (doc.targetDepartments || []).map(d => (typeof d === 'string' ? d : '').toLowerCase().trim());
@@ -126,6 +131,9 @@ exports.createDocument = async (req, res) => {
       categoryId
     } = req.body;
 
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ message: 'Vui lòng nhập tiêu đề tài liệu.' });
+    }
     if (!req.file) {
       return res.status(400).json({ message: 'Vui lòng upload một file tài liệu.' });
     }
@@ -146,7 +154,8 @@ exports.createDocument = async (req, res) => {
       }
     };
 
-    const fileNameOnDisk = `${Date.now()}_${originalname.replace(/\s+/g, '_')}`;
+    const safeOriginalName = originalname.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_');
+    const fileNameOnDisk = `${Date.now()}_${safeOriginalName}`;
     const fileUrl = `/storage/documents/${fileNameOnDisk}`;
     const storageDir = path.join(__dirname, '../storage/documents');
     
@@ -156,11 +165,11 @@ exports.createDocument = async (req, res) => {
     const absoluteFilePath = path.join(storageDir, fileNameOnDisk);
 
     if (buffer) {
-      fs.writeFileSync(absoluteFilePath, buffer);
+      await fs.promises.writeFile(absoluteFilePath, buffer);
     }
 
     // Trích xuất text
-    const content = await extractTextFromBuffer(buffer || (fs.existsSync(absoluteFilePath) ? fs.readFileSync(absoluteFilePath) : null), mimetype, originalname);
+    const content = await extractTextFromBuffer(buffer || (fs.existsSync(absoluteFilePath) ? await fs.promises.readFile(absoluteFilePath) : null), mimetype, originalname);
     const contentUnaccented = removeAccents(content);
     const titleUnaccented = removeAccents(title);
 
@@ -182,8 +191,8 @@ exports.createDocument = async (req, res) => {
       categoryId: categoryId || null,
     });
 
-    // Đồng bộ lên Elasticsearch
-    await elasticService.indexDocument(doc);
+    // Đẩy vào hàng đợi Bull + gom lô Bulk để đồng bộ Elasticsearch bất đồng bộ (không block request)
+    elasticQueueService.enqueueIndexDocument(doc.id);
 
     res.status(201).json(doc);
   } catch (error) {
@@ -359,6 +368,7 @@ exports.viewDocument = async (req, res) => {
     }
 
     await doc.increment('viewCount', { by: 1 });
+    doc.viewCount = (doc.viewCount || 0) + 1;
     res.json(doc);
   } catch (error) {
     res.status(500).json({ message: 'Lỗi server', error: error.message });
@@ -429,6 +439,245 @@ YÊU CẦU TRÌNH BÀY (RẤT QUAN TRỌNG):
   }
 };
 
+const MAX_MULTI_DOC_COUNT = 4;
+const MAX_CHARS_PER_DOC = 60000;
+
+// Ham ho tro: truy van 1 lan va giu dung thu tu danh sach van ban ma nguoi dung da chon
+async function loadOrderedAccessibleDocuments(rawIds, user) {
+  const orderedIds = Array.from(
+    new Set((Array.isArray(rawIds) ? rawIds : []).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+
+  if (orderedIds.length === 0) {
+    return { orderedIds: [], orderedDocs: [], missingIds: [], unauthorizedIds: [] };
+  }
+
+  const docs = await Document.findAll({
+    where: { id: { [Op.in]: orderedIds } },
+    include: [{ model: Employee, as: 'sender', attributes: ['id', 'fullName', 'email', 'department'] }]
+  });
+
+  const docMap = new Map(docs.map((d) => [String(d.id), d]));
+  const orderedDocs = [];
+  const missingIds = [];
+  const unauthorizedIds = [];
+
+  for (const id of orderedIds) {
+    const doc = docMap.get(id);
+    if (!doc) {
+      missingIds.push(id);
+    } else if (!userCanAccessDocument(doc, user)) {
+      unauthorizedIds.push(id);
+    } else {
+      orderedDocs.push(doc);
+    }
+  }
+
+  return { orderedIds, orderedDocs, missingIds, unauthorizedIds };
+}
+
+// Lay phien tro chuyen AI da van ban hien tai theo session dang nhap cua user (tu Redis / RAM, khong ton DB)
+exports.getMultiDocAISession = async (req, res) => {
+  try {
+    const session = await docAISessionService.getSession(req.user);
+    const { orderedDocs } = await loadOrderedAccessibleDocuments(session.documentIds, req.user);
+    const validIds = orderedDocs.map((d) => String(d.id));
+
+    // Neu co tai lieu da bi xoa hoac thu hoi quyen, tu dong cap nhat lai danh sach hop le trong session
+    if (validIds.length !== session.documentIds.length) {
+      await docAISessionService.saveSession(req.user, {
+        documentIds: validIds,
+        messages: session.messages
+      });
+    }
+
+    res.json({
+      documentIds: validIds,
+      documents: orderedDocs,
+      messages: session.messages,
+      updatedAt: session.updatedAt
+    });
+  } catch (error) {
+    console.error('Lỗi lấy phiên chat AI đa văn bản:', error);
+    res.status(500).json({ message: 'Lỗi server khi tải phiên trò chuyện AI', error: error.message });
+  }
+};
+
+// Luu danh sach va thu tu 0-4 van ban dang chon vao session dang nhap hien tai
+exports.saveMultiDocAISelection = async (req, res) => {
+  try {
+    const { documentIds = [] } = req.body;
+    if (!Array.isArray(documentIds)) {
+      return res.status(400).json({ message: 'Danh sách tài liệu không hợp lệ.' });
+    }
+    if (documentIds.length > MAX_MULTI_DOC_COUNT) {
+      return res.status(400).json({ message: `Chỉ được chọn tối đa ${MAX_MULTI_DOC_COUNT} văn bản cùng lúc.` });
+    }
+
+    const { orderedDocs, unauthorizedIds } = await loadOrderedAccessibleDocuments(documentIds, req.user);
+    if (unauthorizedIds.length > 0) {
+      return res.status(403).json({ message: 'Bạn không có quyền truy cập một hoặc nhiều tài liệu đã chọn.' });
+    }
+
+    const validIds = orderedDocs.map((d) => String(d.id));
+    const saved = await docAISessionService.updateSessionDocuments(req.user, validIds);
+
+    res.json({
+      documentIds: saved.documentIds,
+      documents: orderedDocs,
+      messages: saved.messages
+    });
+  } catch (error) {
+    console.error('Lỗi lưu danh sách tài liệu AI session:', error);
+    res.status(500).json({ message: 'Lỗi server khi lưu lựa chọn tài liệu', error: error.message });
+  }
+};
+
+// Xoa toan bo lich su hoi dap AI da van ban cua session dang nhap hien tai
+exports.clearMultiDocAISession = async (req, res) => {
+  try {
+    const keepSelection = req.query.keepSelection === 'true';
+    if (keepSelection) {
+      const current = await docAISessionService.getSession(req.user);
+      await docAISessionService.saveSession(req.user, {
+        documentIds: current.documentIds,
+        messages: []
+      });
+    } else {
+      await docAISessionService.clearSession(req.user);
+    }
+    res.json({ message: 'Đã xóa phiên trò chuyện AI thành công.' });
+  } catch (error) {
+    console.error('Lỗi xóa phiên chat AI đa văn bản:', error);
+    res.status(500).json({ message: 'Lỗi server khi xóa phiên trò chuyện', error: error.message });
+  }
+};
+
+// Hoi dap AI dong thoi tren 1-4 van ban theo dung thu tu nguoi dung sap xep va luu lich su vao session dang nhap
+exports.askAIMultiDocuments = async (req, res) => {
+  try {
+    const { documentIds, question, history = [] } = req.body;
+
+    if (!question || !String(question).trim()) {
+      return res.status(400).json({ message: 'Vui lòng nhập câu hỏi.' });
+    }
+    if (!Array.isArray(documentIds) || documentIds.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất 1 văn bản để hỏi AI.' });
+    }
+    if (documentIds.length > MAX_MULTI_DOC_COUNT) {
+      return res.status(400).json({ message: `Chỉ được chọn tối đa ${MAX_MULTI_DOC_COUNT} văn bản cùng lúc.` });
+    }
+
+    const { orderedIds, orderedDocs, missingIds, unauthorizedIds } = await loadOrderedAccessibleDocuments(
+      documentIds,
+      req.user
+    );
+
+    if (missingIds.length > 0) {
+      return res.status(404).json({ message: 'Một hoặc nhiều tài liệu đã chọn không còn tồn tại.' });
+    }
+    if (unauthorizedIds.length > 0) {
+      return res.status(403).json({ message: 'Bạn không có quyền truy cập một hoặc nhiều tài liệu đã chọn.' });
+    }
+
+    const cleanQuestion = String(question).trim();
+    const session = await docAISessionService.getSession(req.user);
+
+    // Uu tien lich su luu tren session Redis; neu session rong thi cho phep nhan history tu client
+    const priorMessages =
+      session.messages.length > 0
+        ? session.messages
+        : Array.isArray(history)
+          ? history
+              .filter((m) => m && (m.sender === 'user' || m.sender === 'ai' || m.role === 'user' || m.role === 'model'))
+              .map((m, idx) => ({
+                id: String(m.id || `hist-${idx}`),
+                sender: m.sender === 'user' || m.role === 'user' ? 'user' : 'ai',
+                text: String(m.text || m.content || ''),
+                createdAt: new Date().toISOString()
+              }))
+          : [];
+
+    if (!ai) {
+      const noAiAnswer = 'AI chưa được cấu hình (Thiếu GEMINI_API_KEY trên máy chủ).';
+      return res.json({ answer: noAiAnswer, messages: priorMessages, documentIds: orderedIds });
+    }
+
+    const docsContext = orderedDocs
+      .map((doc, idx) => {
+        const rawContent = doc.content || '';
+        const truncatedContent =
+          rawContent.length > MAX_CHARS_PER_DOC
+            ? `${rawContent.slice(0, MAX_CHARS_PER_DOC)}\n...[Nội dung đã được rút gọn bớt do văn bản quá dài]...`
+            : rawContent;
+
+        return [
+          `=== [VĂN BẢN #${idx + 1}] ===`,
+          `- Tiêu đề: ${doc.title}`,
+          `- Tên tệp: ${doc.fileName || 'Không rõ'}`,
+          `- Người đăng: ${doc.sender?.fullName || 'Hệ thống'}`,
+          `- Nội dung trích xuất:`,
+          truncatedContent || '(Chưa trích xuất được văn bản từ tệp này)'
+        ].join('\n');
+      })
+      .join('\n\n----------------------------------------\n\n');
+
+    const orderedSummaryList = orderedDocs
+      .map((doc, idx) => `${idx + 1}. [Văn bản #${idx + 1}] "${doc.title}"`)
+      .join('\n');
+
+    const systemPrompt = `Bạn là Trợ lý AI chuyên nghiệp thuộc Hệ thống Quản lý Tài Liệu HRMS.
+Người dùng đang chọn ${orderedDocs.length} văn bản theo ĐÚNG THỨ TỰ ưu tiên/tham chiếu dưới đây để trao đổi, đối chiếu và hỏi đáp cùng lúc:
+${orderedSummaryList}
+
+CHI TIẾT NỘI DUNG CÁC VĂN BẢN (THEO THỨ TỰ TỪ #1 ĐẾN #${orderedDocs.length}):
+${docsContext}
+
+QUY TẮC TRẢ LỜI BẮT BUỘC:
+1. Tôn trọng tuyệt đối THỨ TỰ VĂN BẢN (#1, #2, ...): Khi người dùng gọi "văn bản 1", "tài liệu thứ 2", "so sánh văn bản đầu và văn bản cuối", hãy ánh xạ chính xác theo số thứ tự [VĂN BẢN #k] ở trên.
+2. Luôn trích dẫn rõ nguồn thông tin lấy từ văn bản nào theo dạng **[Văn bản #k - Tên tiêu đề]** để người dùng dễ kiểm chứng.
+3. Trình bày bằng **Markdown** trực quan: dùng bullet points, **in đậm** ý chính, và ưu tiên dùng **bảng Markdown** khi người dùng yêu cầu so sánh/đối chiếu giữa nhiều văn bản.
+4. Chỉ trả lời dựa trên nội dung có trong ${orderedDocs.length} văn bản được cung cấp. Nếu thông tin không xuất hiện trong bất kỳ văn bản nào đã chọn, hãy nêu rõ văn bản nào không đề cập, tuyệt đối không tự bịa đặt.`;
+
+    const formattedHistory = priorMessages.map((m) => ({
+      role: m.sender === 'user' ? 'user' : 'model',
+      parts: [{ text: m.text }]
+    }));
+
+    const chat = ai.chats.create({
+      model: AI_MODEL,
+      history: formattedHistory,
+      config: {
+        systemInstruction: systemPrompt
+      }
+    });
+
+    const response = await chat.sendMessage({ message: cleanQuestion });
+    const answerText = response.text || 'Không nhận được phản hồi từ AI.';
+
+    const nowIso = new Date().toISOString();
+    const updatedMessages = [
+      ...priorMessages,
+      { id: `u-${Date.now()}`, sender: 'user', text: cleanQuestion, createdAt: nowIso },
+      { id: `a-${Date.now() + 1}`, sender: 'ai', text: answerText, createdAt: nowIso }
+    ];
+
+    const savedSession = await docAISessionService.saveSession(req.user, {
+      documentIds: orderedIds,
+      messages: updatedMessages
+    });
+
+    res.json({
+      answer: answerText,
+      messages: savedSession.messages,
+      documentIds: savedSession.documentIds
+    });
+  } catch (error) {
+    console.error('Lỗi hỏi AI đa tài liệu:', error);
+    res.status(500).json({ message: 'Lỗi server khi hỏi AI đa văn bản', error: error.message });
+  }
+};
+
 // Ham nay dung de xoa tai lieu khoi he thong
 // Giai thich code khong thuan: Kiem tra quyen Admin hoac chu so huu tai lieu, xoa file vat ly tren disk va xoa index tren Elasticsearch
 exports.deleteDocument = async (req, res) => {
@@ -459,13 +708,12 @@ exports.deleteDocument = async (req, res) => {
       }
     }
 
-    try {
-      await elasticService.deleteDocument(doc.id);
-    } catch (e) {
-      console.log('Lỗi xóa document khỏi elasticsearch', e.message);
-    }
-
+    const docId = doc.id;
     await doc.destroy();
+
+    // Đẩy tác vụ xóa chỉ mục vào hàng đợi Bull + gom lô Bulk (bất đồng bộ)
+    elasticQueueService.enqueueDeleteDocument(docId);
+
     res.json({ message: 'Xóa tài liệu thành công' });
   } catch (error) {
     res.status(500).json({ message: 'Lỗi server', error: error.message });

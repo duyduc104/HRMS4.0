@@ -61,9 +61,9 @@ function ProtectedRoute() {
 
 function DashboardRouter() {
   const { user } = useAuthStore();
-  const userRole = user?.role?.toLowerCase().replace(' ', '_') || 'employee';
+  const userRole = user?.role?.toLowerCase().replace(/\s+/g, '_') || 'employee';
   const userRoles = (user?.roles || []).map((r: any) => 
-    (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(' ', '_')
+    (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
   );
   const allRoles = [...new Set([userRole, ...userRoles])];
   const isManagerOrAdmin = allRoles.some(r => ['admin', 'hr_manager', 'department_manager'].includes(r));
@@ -75,23 +75,23 @@ function DashboardRouter() {
 // Role Protected Route Component
 function RoleProtectedRoute({ allowedRoles }: { allowedRoles: string[] }) {
   const { isAuthenticated, user } = useAuthStore();
-  
+
+  const userRole = user?.role?.toLowerCase().replace(/\s+/g, '_') || 'employee';
+  const userRoles = (user?.roles || []).map((r: any) => 
+    (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
+  );
+  const allRoles = [...new Set([userRole, ...userRoles])];
+  const hasAccess = isAuthenticated && allowedRoles.some(r => allRoles.includes(r));
+
+  useEffect(() => {
+    if (isAuthenticated && !hasAccess) {
+      toast.error('Lỗi phân quyền', 'Bạn không có quyền truy cập trang này!');
+    }
+  }, [isAuthenticated, hasAccess]);
+
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
-
-  const userRole = user?.role?.toLowerCase().replace(' ', '_') || 'employee';
-  const userRoles = (user?.roles || []).map((r: any) => 
-    (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(' ', '_')
-  );
-  const allRoles = [...new Set([userRole, ...userRoles])];
-  const hasAccess = allowedRoles.some(r => allRoles.includes(r));
-
-  useEffect(() => {
-    if (!hasAccess) {
-      toast.error('Lỗi phân quyền', 'Bạn không có quyền truy cập trang này!');
-    }
-  }, [hasAccess]);
 
   if (!hasAccess) {
     return <Navigate to="/" replace />;

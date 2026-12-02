@@ -31,6 +31,17 @@ export function WebFilterTab() {
   const { token } = useAuthStore();
   const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
 
+  const resolveLogEmployee = (log: any) => {
+    const embedded = log?.employee || log?.Employee;
+    if (embedded && (embedded.fullName || embedded.username || embedded.email)) {
+      return embedded;
+    }
+    if (log?.employeeId && employees.length > 0) {
+      return employees.find((e) => String(e.id) === String(log.employeeId)) || null;
+    }
+    return null;
+  };
+
   useEffect(() => {
     if (!token) return;
     
@@ -47,7 +58,9 @@ export function WebFilterTab() {
       }));
 
       if (newLog.action === 'blocked') {
-        toast.error('Cảnh báo', `Nhân viên ${newLog.Employee?.fullName || 'Unknown'} vừa cố truy cập trang bị cấm!`);
+        const empObj = newLog.employee || newLog.Employee;
+        const empLabel = empObj?.fullName || empObj?.username || 'Unknown';
+        toast.error('Cảnh báo', `Nhân viên ${empLabel} vừa cố truy cập trang bị cấm!`);
       }
     });
 
@@ -203,16 +216,18 @@ export function WebFilterTab() {
 
   const handleSendWarning = async (log: any) => {
     try {
-      if (!log.employeeId && !log.Employee?.id) {
+      const emp = resolveLogEmployee(log);
+      const targetEmployeeId = log.employeeId || emp?.id;
+      if (!targetEmployeeId) {
         toast.error('Lỗi', 'Không xác định được ID nhân viên để cảnh báo');
         return;
       }
       
       await api.post('/web-filters/logs/warning', {
-        employeeId: log.employeeId || log.Employee?.id,
+        employeeId: targetEmployeeId,
         message: `Bạn đang bị ghi nhận vi phạm bảo mật lúc ${new Date(log.timestamp).toLocaleTimeString()}: Cố tình truy cập ${log.url}. Vui lòng tuân thủ quy định!`
       });
-      toast.success('Đã gửi cảnh báo', `Đã bắn thông báo cho ${log.Employee?.fullName}`);
+      toast.success('Đã gửi cảnh báo', `Đã bắn thông báo cho ${emp?.fullName || emp?.username || 'nhân viên'}`);
     } catch (error) {
       toast.error('Lỗi', 'Không thể gửi cảnh báo');
     }
@@ -248,7 +263,22 @@ export function WebFilterTab() {
 
   const logColumns: ColumnDef<any>[] = [
     { accessor: 'timestamp', label: 'Thời gian', render: (item) => <span className="text-sm text-text-sec">{new Date(item.timestamp).toLocaleString()}</span> },
-    { accessor: 'employee', label: 'Nhân viên', render: (item) => <span className="font-medium">{item.Employee?.fullName || 'Unknown'}</span> },
+    {
+      accessor: 'employee',
+      label: 'Nhân viên',
+      render: (item) => {
+        const emp = resolveLogEmployee(item);
+        const displayName = emp?.fullName || emp?.username || emp?.email || 'Unknown';
+        return (
+          <div>
+            <span className="font-medium text-text-primary">{displayName}</span>
+            {emp?.email && displayName !== emp.email && (
+              <span className="block text-xs text-text-muted">{emp.email}</span>
+            )}
+          </div>
+        );
+      }
+    },
     { accessor: 'url', label: 'URL', render: (item) => (
       <a 
         href={item.url.startsWith('http') ? item.url : `http://${item.url}`} 
@@ -326,9 +356,11 @@ export function WebFilterTab() {
 
     if (logFilterUser) {
       const search = logFilterUser.toLowerCase();
-      const empName = log.Employee?.fullName?.toLowerCase() || '';
-      const empEmail = log.Employee?.email?.toLowerCase() || '';
-      if (!empName.includes(search) && !empEmail.includes(search)) {
+      const emp = resolveLogEmployee(log);
+      const empName = (emp?.fullName || '').toLowerCase();
+      const empUsername = (emp?.username || '').toLowerCase();
+      const empEmail = (emp?.email || '').toLowerCase();
+      if (!empName.includes(search) && !empUsername.includes(search) && !empEmail.includes(search)) {
         matchUser = false;
       }
     }

@@ -1,6 +1,7 @@
-﻿const bcrypt = require('bcryptjs');
+const bcrypt = require('bcryptjs');
 const svgCaptcha = require('svg-captcha');
 const crypto = require('crypto');
+const { Op } = require('sequelize');
 const Employee = require('../../models/Employee');
 const Role = require('../../models/Role');
 const ROLES = require('../../constants/roles');
@@ -25,8 +26,8 @@ class AuthService {
     });
 
     const token = crypto.randomUUID();
-    // Lưu vào Redis 3 phút
-    await redisClient.set(`captcha:${token}`, captcha.text.toLowerCase(), 'EX', 180);
+    // Lưu vào Redis 3 phút (node-redis v4 syntax)
+    await redisClient.setEx(`captcha:${token}`, 180, captcha.text.toLowerCase());
 
     return { token, svg: captcha.data };
   }
@@ -57,13 +58,30 @@ class AuthService {
    */
   static async register(data) {
     const { username, password, email, fullName, faceVector, captchaToken, captchaValue, code } = data;
+    const cleanUsername = (username || '').trim();
+    const cleanEmail = email ? email.trim() : null;
+
+    if (!cleanUsername || !password || !fullName || !cleanEmail) {
+      throw { status: 400, message: 'Vui lòng nhập đầy đủ tên đăng nhập, mật khẩu, họ tên và email' };
+    }
+
     const employeeCode = code || `EMP-${Date.now()}`;
 
     await this.verifyCaptcha(captchaToken, captchaValue);
 
-    const existingUser = await Employee.findOne({ where: { username } });
+    const existingUser = await Employee.findOne({
+      where: {
+        [Op.or]: [
+          { username: cleanUsername },
+          ...(cleanEmail ? [{ email: cleanEmail }] : [])
+        ]
+      }
+    });
     if (existingUser) {
-      throw { status: 400, message: 'Username đã tồn tại' };
+      if (existingUser.username === cleanUsername) {
+        throw { status: 400, message: 'Username đã tồn tại' };
+      }
+      throw { status: 400, message: 'Email đã được sử dụng bởi tài khoản khác' };
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -80,10 +98,10 @@ class AuthService {
     }
 
     const newUser = await Employee.create({
-      username,
+      username: cleanUsername,
       code: employeeCode,
-      fullName,
-      email,
+      fullName: fullName.trim(),
+      email: cleanEmail,
       passwordHash,
       faceEncoding: encryptedFaceData,
       faceEncodingIV: faceDataIV,
@@ -118,9 +136,19 @@ class AuthService {
 
     const employeeCode = code || `EMP-${Date.now()}`;
 
-    const existingUser = await Employee.findOne({ where: { username } });
+    const existingUser = await Employee.findOne({ 
+      where: {
+        [Op.or]: [
+          { username },
+          ...(email ? [{ email: email.trim() }] : [])
+        ]
+      }
+    });
     if (existingUser) {
-      throw { status: 400, message: 'Username da ton tai' };
+      if (existingUser.username === username) {
+        throw { status: 400, message: 'Username da ton tai' };
+      }
+      throw { status: 400, message: 'Email da duoc su dung boi tai khoan khac' };
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -223,6 +251,9 @@ class AuthService {
     const user = await Employee.findByPk(employeeId);
     if (!user) throw { status: 404, message: 'Không tìm thấy nhân viên' };
     if (!otp) throw { status: 400, message: 'Vui lòng nhập mã OTP' };
+    if (!faceVector || !Array.isArray(faceVector) || faceVector.length === 0) {
+      throw { status: 400, message: 'Dữ liệu khuôn mặt không hợp lệ' };
+    }
 
     const redisKey = `OTP_FACE_${user.id}`;
     const savedOtp = await redisClient.get(redisKey);
@@ -263,6 +294,12 @@ class AuthService {
    * 8. Cập nhật mật khẩu
    */
   static async updatePassword(userId, currentPassword, newPassword, otp, io) {
+    if (!currentPassword || !newPassword) {
+      throw { status: 400, message: 'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới' };
+    }
+    if (String(newPassword).length < 6) {
+      throw { status: 400, message: 'Mật khẩu mới phải có ít nhất 6 ký tự' };
+    }
     const user = await Employee.findByPk(userId);
     if (!user) throw { status: 404, message: 'Không tìm thấy user' };
 

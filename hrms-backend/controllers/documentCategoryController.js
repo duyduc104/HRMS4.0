@@ -6,7 +6,7 @@ exports.getCategories = async (req, res) => {
     const categories = await DocumentCategory.findAll({
       order: [['order', 'ASC'], ['createdAt', 'ASC']]
     });
-    // Trả về dạng mảng phẳng, frontend sẽ tự dựng cây (tree) hoặc backend dựng sẵn
+    // Trả về dạng mảng phẳng, frontend sẽ tự dựng cây (tree)
     res.json(categories);
   } catch (error) {
     console.error('Lỗi lấy danh mục tài liệu:', error);

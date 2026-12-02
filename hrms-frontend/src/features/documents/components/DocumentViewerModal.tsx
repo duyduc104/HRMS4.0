@@ -31,6 +31,10 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
   const viewMutation = useViewDocument();
 
   useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setPreviewBlobUrl(null);
+
     if (document) {
       viewMutation.mutate(document.id);
       setMessages([{
@@ -44,8 +48,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
       if (isPreviewable) {
         api.get(`/documents/${document.id}/preview`, { responseType: 'blob' })
           .then(res => {
-            const url = URL.createObjectURL(new Blob([res.data], { type: document.mimeType || 'application/pdf' }));
-            setPreviewBlobUrl(url);
+            if (cancelled) return;
+            objectUrl = URL.createObjectURL(new Blob([res.data], { type: document.mimeType || 'application/pdf' }));
+            setPreviewBlobUrl(objectUrl);
           })
           .catch(err => {
             console.error('Lỗi tải preview tài liệu:', err);
@@ -54,8 +59,9 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
     }
 
     return () => {
-      if (previewBlobUrl) {
-        URL.revokeObjectURL(previewBlobUrl);
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
       }
     };
   }, [document?.id]);

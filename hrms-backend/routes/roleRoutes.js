@@ -7,10 +7,11 @@ const router = express.Router();
 
 function getRoleDescription(name) {
   const desc = {
-    'admin': 'Toàn quyền hệ thống, bảo mật, cấu hình.',
-    'hr_manager': 'Quản lý nhân sự, duyệt lương, báo cáo.',
-    'department_manager': 'Duyệt đơn nghỉ, quản lý phòng ban.',
-    'employee': 'Chấm công, xem lương, xin nghỉ.'
+    'admin': 'Toàn quyền hệ thống, bảo mật, cấu hình, duyệt cấp cao.',
+    'hr_manager': 'Quản lý nhân sự, hồ sơ, nghỉ phép cấp 2, báo cáo.',
+    'department_manager': 'Duyệt đơn nghỉ cấp 1, quản lý chấm công và KPI phòng ban.',
+    'accountant': 'Quản lý định mức lương, tính lương tháng, duyệt & giải ngân tạm ứng.',
+    'employee': 'Chấm công, xem phiếu lương, xin nghỉ phép, tạm ứng.'
   };
   return desc[name] || 'Người dùng hệ thống';
 }
@@ -20,6 +21,7 @@ function getRoleDisplayName(name) {
     'admin': 'Admin',
     'hr_manager': 'HR Manager',
     'department_manager': 'Department Manager',
+    'accountant': 'Accountant',
     'employee': 'Employee'
   };
   return display[name] || name;
@@ -32,6 +34,8 @@ router.get('/', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (re
       include: [{
         model: Employee,
         as: 'employees',
+        where: { isDeleted: false },
+        required: false,
         attributes: ['id'] // Chỉ lấy ID để đếm số lượng
       }, {
         model: RoleExtensionRequirement,
@@ -53,7 +57,7 @@ router.get('/', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (re
     });
     
     // Sort logic to match expected UI order
-    const sortOrder = { 'admin': 1, 'hr_manager': 2, 'department_manager': 3, 'employee': 4 };
+    const sortOrder = { 'admin': 1, 'hr_manager': 2, 'department_manager': 3, 'accountant': 4, 'employee': 5 };
     roleStats.sort((a, b) => (sortOrder[a.name] || 99) - (sortOrder[b.name] || 99));
 
     res.json(roleStats);

@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Document } from '../api/documentApi';
-import { FileText, FileImage, FileCode, File, Eye, Clock, Shield, Globe, Trash2 } from 'lucide-react';
+import { FileText, FileImage, FileCode, File, Eye, Clock, Shield, Globe, Trash2, Bot, Check } from 'lucide-react';
 import { useAuthStore } from '../../../stores/useAuthStore';
 
 
@@ -8,9 +8,17 @@ interface DocumentCardProps {
   document: Document;
   onClick: (document: Document) => void;
   onDelete?: (document: Document) => void;
+  selectionOrder?: number | null;
+  onToggleSelectAI?: (document: Document) => void;
 }
 
-export const DocumentCard: React.FC<DocumentCardProps> = ({ document, onClick, onDelete }) => {
+export const DocumentCard: React.FC<DocumentCardProps> = ({
+  document,
+  onClick,
+  onDelete,
+  selectionOrder = null,
+  onToggleSelectAI,
+}) => {
   const { user } = useAuthStore();
 
   const canDelete = React.useMemo(() => {
@@ -31,12 +39,52 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({ document, onClick, o
     return <File className="w-10 h-10 text-gray-500" />;
   };
 
+  const isSelectedForAI = typeof selectionOrder === 'number' && selectionOrder > 0;
+
   return (
     <div 
-      className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm hover:shadow-md transition-all duration-200 flex flex-col cursor-pointer overflow-hidden group"
+      className={`bg-white dark:bg-gray-900 rounded-2xl border shadow-sm hover:shadow-md transition-all duration-200 flex flex-col cursor-pointer overflow-hidden group relative ${
+        isSelectedForAI
+          ? 'border-indigo-500 ring-2 ring-indigo-500/70 dark:border-indigo-400'
+          : 'border-gray-200 dark:border-gray-800'
+      }`}
       onClick={() => onClick(document)}
     >
-      <div className="flex flex-row items-start p-5 pb-3 w-full">
+      {onToggleSelectAI && (
+        <div className="px-5 pt-3.5 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelectAI(document);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all ${
+              isSelectedForAI
+                ? 'bg-indigo-600 text-white shadow-sm hover:bg-indigo-700'
+                : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60'
+            }`}
+            title={
+              isSelectedForAI
+                ? `Đang là Văn bản #${selectionOrder} trong phiên hỏi AI (bấm để bỏ chọn)`
+                : 'Chọn văn bản này để hỏi AI cùng lúc (tối đa 4 văn bản)'
+            }
+          >
+            {isSelectedForAI ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Văn bản #{selectionOrder}</span>
+              </>
+            ) : (
+              <>
+                <Bot className="w-3.5 h-3.5" />
+                <span>+ Chọn hỏi AI</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
+      <div className={`flex flex-row items-start px-5 ${onToggleSelectAI ? 'pt-3' : 'pt-5'} pb-3 w-full`}>
         <div className="flex items-start space-x-4 w-full">
           <div className="shrink-0 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl group-hover:scale-105 transition-transform">
             {getFileIcon(document.fileName, document.mimeType)}

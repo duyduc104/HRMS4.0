@@ -13,21 +13,29 @@ const authMiddleware = async (req, res, next) => {
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, JWT_SECRET);
 
-    const user = await Employee.findByPk(decoded.id);
-    if (!user || user.isDeleted) {
+    const { Role } = require('../models');
+    const user = await Employee.findByPk(decoded.id, {
+      include: [{ model: Role, as: 'roles', attributes: ['name'] }]
+    });
+    if (!user || user.isDeleted || user.status === 'resigned' || user.status === 'inactive') {
       return res.status(403).json({ 
-        message: 'Tài khoản của bạn đã bị khóa hoặc xóa khỏi hệ thống',
+        message: 'Tài khoản của bạn đã bị khóa, ngừng hoạt động hoặc đã thôi việc',
         isDeleted: true
       });
     }
 
-    // Gắn thông tin user vào request
+    const dbRoles = (user.roles || []).map(r => r.name);
+    const effectiveRoles = dbRoles.length > 0 ? dbRoles : (decoded.roles || [decoded.role]);
+
+    // Gắn thông tin user vào request (ưu tiên roles mới nhất từ DB)
     req.user = {
       id: decoded.id,
-      role: decoded.role,
-      roles: decoded.roles || [decoded.role],
+      role: effectiveRoles[0] || decoded.role,
+      roles: effectiveRoles,
       username: decoded.username,
       department: user.department,
+      loginSessionId: String(decoded.loginTime || decoded.iat || 'default'),
+      tokenExp: decoded.exp || null,
     };
 
     next();

@@ -31,12 +31,12 @@ const createIndexes = async () => {
         body: {
           mappings: {
             properties: {
-              id: { type: 'integer' },
+              id: { type: 'keyword' },
               title: { type: 'text' },
               content: { type: 'text' }, // Mac dinh standard analyzer
               contentUnaccented: { type: 'text' },
-              categoryId: { type: 'integer' },
-              senderId: { type: 'integer' }
+              categoryId: { type: 'keyword' },
+              senderId: { type: 'keyword' }
             }
           }
         }
@@ -48,26 +48,107 @@ const createIndexes = async () => {
   }
 };
 
-// Ham nay dung de dong bo va luu tru du lieu tai lieu vao Elasticsearch kem lam moi chi muc (refresh)
-const indexDocument = async (doc) => {
+const DOCUMENT_INDEX = 'documents';
+
+// Chuan hoa payload tai lieu truoc khi ghi vao Elasticsearch
+const buildDocumentBody = (doc) => ({
+  id: doc.id,
+  title: doc.title,
+  content: doc.content || '',
+  contentUnaccented: doc.contentUnaccented || '',
+  categoryId: doc.categoryId ?? null,
+  senderId: doc.senderId ?? null
+});
+
+// Ham nay dung de dong bo 1 tai lieu len Elasticsearch (khong ep refresh de tranh tao bao segment)
+// Mac dinh Elasticsearch tu dong refresh moi 1 giay (refresh_interval = 1s)
+const indexDocument = async (doc, { refresh = false, throwOnError = false } = {}) => {
   try {
     await client.index({
-      index: 'documents',
+      index: DOCUMENT_INDEX,
       id: doc.id.toString(),
-      document: {
-        id: doc.id,
-        title: doc.title,
-        content: doc.content || '',
-        contentUnaccented: doc.contentUnaccented || '',
-        categoryId: doc.categoryId,
-        senderId: doc.senderId
-      }
+      document: buildDocumentBody(doc),
+      ...(refresh ? { refresh } : {})
     });
-    // Refresh index de ket qua search co ngay lap tuc
-    await client.indices.refresh({ index: 'documents' });
   } catch (error) {
     console.error(`❌ Error indexing document ${doc.id}:`, error.message);
+    if (throwOnError) throw error;
   }
+};
+
+// Ham nay dung de dong bo hang loat (index/delete) trong 1 Bulk API request duy nhat
+// operations: Array<{ action: 'index', doc } | { action: 'delete', id }>
+const bulkSyncDocuments = async (operations = [], { refresh = false } = {}) => {
+  if (!Array.isArray(operations) || operations.length === 0) {
+    return { processed: 0, errors: [] };
+  }
+
+  const bulkBody = [];
+  for (const op of operations) {
+    if (op.action === 'index' && op.doc && op.doc.id != null) {
+      bulkBody.push({ index: { _index: DOCUMENT_INDEX, _id: op.doc.id.toString() } });
+      bulkBody.push(buildDocumentBody(op.doc));
+    } else if (op.action === 'delete' && op.id != null) {
+      bulkBody.push({ delete: { _index: DOCUMENT_INDEX, _id: op.id.toString() } });
+    }
+  }
+
+  if (bulkBody.length === 0) {
+    return { processed: 0, errors: [] };
+  }
+
+  const response = await client.bulk({
+    operations: bulkBody,
+    ...(refresh ? { refresh } : {})
+  });
+
+  const failedItems = [];
+  if (response.errors && Array.isArray(response.items)) {
+    for (const item of response.items) {
+      const actionKey = Object.keys(item)[0];
+      const actionResult = item[actionKey];
+      // Bo qua loi 404 khi xoa tai lieu chua tung duoc index
+      if (actionKey === 'delete' && actionResult?.status === 404) {
+        continue;
+      }
+      if (actionResult?.error) {
+        failedItems.push({
+          action: actionKey,
+          id: actionResult._id,
+          status: actionResult.status,
+          error: actionResult.error
+        });
+      }
+    }
+  }
+
+  if (failedItems.length > 0) {
+    const err = new Error(`Elasticsearch bulk sync failed for ${failedItems.length}/${operations.length} item(s)`);
+    err.failedItems = failedItems;
+    throw err;
+  }
+
+  return { processed: operations.length, errors: [] };
+};
+
+// Ham nay dung cho script dong bo toan bo du lieu (chia batch gui Bulk API, chi refresh 1 lan cuoi cung)
+const bulkIndexDocuments = async (docs = [], { batchSize = 500, refreshAfterAll = true, onBatch } = {}) => {
+  let synced = 0;
+  for (let i = 0; i < docs.length; i += batchSize) {
+    const chunk = docs.slice(i, i + batchSize);
+    const operations = chunk.map((doc) => ({ action: 'index', doc }));
+    await bulkSyncDocuments(operations, { refresh: false });
+    synced += chunk.length;
+    if (typeof onBatch === 'function') {
+      onBatch(synced, docs.length);
+    }
+  }
+
+  if (refreshAfterAll && synced > 0) {
+    await client.indices.refresh({ index: DOCUMENT_INDEX });
+  }
+
+  return synced;
 };
 
 // Ham nay dung de tim kiem tai lieu toan van theo tu khoa, ho tro do khop gan dung (fuzzy) va tra ve danh sach ID tai lieu
@@ -75,7 +156,7 @@ const searchDocuments = async (keyword) => {
   try {
     // Tim kiem trong title, content va contentUnaccented
     const result = await client.search({
-      index: 'documents',
+      index: DOCUMENT_INDEX,
       body: {
         query: {
           multi_match: {
@@ -97,10 +178,30 @@ const searchDocuments = async (keyword) => {
   }
 };
 
+// Ham nay dung de xoa chi muc tai lieu khoi Elasticsearch khi tai lieu bi xoa khoi CSDL (khong ep refresh)
+const deleteDocument = async (docId, { refresh = false, throwOnError = false } = {}) => {
+  try {
+    await client.delete({
+      index: DOCUMENT_INDEX,
+      id: docId.toString(),
+      ...(refresh ? { refresh } : {})
+    });
+  } catch (error) {
+    // Bo qua loi 404 neu tai lieu chua tung duoc index
+    if (error?.meta?.statusCode !== 404) {
+      console.error(`❌ Error deleting document ${docId} from Elasticsearch:`, error.message);
+      if (throwOnError) throw error;
+    }
+  }
+};
+
 module.exports = {
   client,
   checkConnection,
   createIndexes,
   indexDocument,
-  searchDocuments
+  bulkSyncDocuments,
+  bulkIndexDocuments,
+  searchDocuments,
+  deleteDocument
 };

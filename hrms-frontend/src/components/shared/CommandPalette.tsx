@@ -43,14 +43,14 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     { id: 'p6', type: 'page', title: 'Công cụ AI', icon: <Bot className="w-4 h-4" />, action: () => navigate('/ai-tools') },
     { id: 'p7', type: 'page', title: 'Onboarding', icon: <FileText className="w-4 h-4" />, action: () => navigate('/onboarding') },
     { id: 'p8', type: 'page', title: 'Lịch & Sự kiện', icon: <Calendar className="w-4 h-4" />, action: () => navigate('/events') },
-    ...((user?.role as string) === 'admin' || (user?.role as string) === 'hr_manager' || (user?.role as string) === 'department_manager' ? [
+    ...(['admin', 'hr_manager', 'department_manager'].includes((user?.role || '').toLowerCase()) || user?.roles?.some((r: any) => ['admin', 'hr_manager', 'department_manager'].includes((typeof r === 'string' ? r : r.name || '').toLowerCase())) ? [
       { id: 'p9', type: 'page', title: 'Quản lý nhân viên', icon: <User className="w-4 h-4" />, action: () => navigate('/employees') },
     ] : []),
     { id: 'p10', type: 'page', title: 'Chấm công', icon: <FileText className="w-4 h-4" />, action: () => navigate('/attendance') },
     { id: 'p11', type: 'page', title: 'Nghỉ phép', icon: <FileText className="w-4 h-4" />, action: () => navigate('/leave') },
     { id: 'p12', type: 'page', title: 'Lương (Payroll)', icon: <FileText className="w-4 h-4" />, action: () => navigate('/payroll') },
     { id: 'p13', type: 'page', title: 'Hồ sơ cá nhân', icon: <User className="w-4 h-4" />, action: () => navigate('/profile') },
-    ...(user?.role === 'admin' || user?.roles?.some((r: any) => r.name === 'admin') ? [
+    ...(user?.role === 'admin' || user?.roles?.some((r: any) => (typeof r === 'string' ? r : r.name) === 'admin') ? [
       { id: 'p14', type: 'page', title: 'Bảo mật & Log', icon: <ShieldAlert className="w-4 h-4" />, action: () => navigate('/security') },
       { id: 'p15', type: 'page', title: 'Cài đặt hệ thống', icon: <Settings className="w-4 h-4" />, action: () => navigate('/settings') }
     ] : []),

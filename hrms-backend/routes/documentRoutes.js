@@ -21,6 +21,12 @@ router.put('/categories/:id', roleMiddleware('admin', 'hr_manager', 'department_
 // Chỉ Admin mới được quyền xóa danh mục
 router.delete('/categories/:id', roleMiddleware('admin', 'hr_manager'), documentCategoryController.deleteCategory);
 
+// -- Phiên hỏi đáp AI đa văn bản (1-4 tài liệu, lưu tạm theo session đăng nhập trên Redis) --
+router.get('/ai-session', documentController.getMultiDocAISession);
+router.put('/ai-session/documents', documentController.saveMultiDocAISelection);
+router.delete('/ai-session', documentController.clearMultiDocAISession);
+router.post('/ask-ai-multi', documentController.askAIMultiDocuments);
+
 // -- Quản lý tài liệu (Documents) --
 // Lấy danh sách tài liệu & Tìm kiếm (phân quyền tại tầng SQL)
 router.get('/', documentController.getDocuments);

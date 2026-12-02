@@ -33,9 +33,10 @@ class AuthController {
   // - extensionActive: Kiem tra nhan vien co dang bat tien ich giam sat Chrome Extension hay khong
   static async login(req, res) {
     try {
-      const { username, password, extensionActive } = req.body;
+      const identifier = req.body.username || req.body.email;
+      const { password, extensionActive } = req.body;
       const io = req.app.get('io');
-      const result = await AuthService.login(username, password, extensionActive, io);
+      const result = await AuthService.login(identifier, password, extensionActive, io);
       res.status(200).json(result);
     } catch (error) {
       if (error.status) {
@@ -52,9 +53,10 @@ class AuthController {
   // - So khop voi vector goc da ma hoa trong database bang thuat toan Euclidean Distance
   static async loginFace(req, res) {
     try {
-      const { username, faceVector, image, extensionActive } = req.body;
+      const identifier = req.body.username || req.body.email;
+      const { faceVector, image, extensionActive } = req.body;
       const io = req.app.get('io');
-      const result = await AuthService.loginFace(username, faceVector, image, extensionActive, io);
+      const result = await AuthService.loginFace(identifier, faceVector, image, extensionActive, io);
       res.status(200).json(result);
     } catch (error) {
       if (error.status) {
@@ -85,7 +87,8 @@ class AuthController {
   // Giai thich code khong thuan: Du lieu vector se duoc ma hoa AES-256 truoc khi luu vao CSDL
   static async registerFace(req, res) {
     try {
-      const { employeeId, faceVector, otp } = req.body;
+      const { faceVector, otp } = req.body;
+      const employeeId = req.user.id;
       await AuthService.registerFace(employeeId, faceVector, otp);
       res.status(200).json({ message: 'Đăng ký khuôn mặt thành công' });
     } catch (error) {

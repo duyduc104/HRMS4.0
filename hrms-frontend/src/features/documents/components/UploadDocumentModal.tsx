@@ -27,6 +27,7 @@ const AVAILABLE_ROLES = [
   { key: 'admin', label: 'Quản trị viên (Admin)' },
   { key: 'hr_manager', label: 'Quản lý nhân sự (HR Manager)' },
   { key: 'department_manager', label: 'Trưởng phòng (Department Manager)' },
+  { key: 'accountant', label: 'Kế toán (Accountant)' },
   { key: 'employee', label: 'Nhân viên (Employee)' }
 ];
 

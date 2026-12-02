@@ -8,6 +8,8 @@ interface DocumentListProps {
   isLoading: boolean;
   onDocumentClick: (doc: Document) => void;
   onDelete?: (doc: Document) => void;
+  selectedAIDocIds?: string[];
+  onToggleSelectAI?: (doc: Document) => void;
   pageSize?: number;
 }
 
@@ -16,6 +18,8 @@ export const DocumentList: React.FC<DocumentListProps> = ({
   isLoading, 
   onDocumentClick, 
   onDelete,
+  selectedAIDocIds = [],
+  onToggleSelectAI,
   pageSize = 8
 }) => {
   const [currentPage, setCurrentPage] = useState(1);
@@ -63,14 +67,19 @@ export const DocumentList: React.FC<DocumentListProps> = ({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-        {paginatedDocs.map((doc) => (
-          <DocumentCard 
-            key={doc.id} 
-            document={doc} 
-            onClick={onDocumentClick} 
-            onDelete={onDelete}
-          />
-        ))}
+        {paginatedDocs.map((doc) => {
+          const orderIdx = selectedAIDocIds.indexOf(doc.id);
+          return (
+            <DocumentCard 
+              key={doc.id} 
+              document={doc} 
+              onClick={onDocumentClick} 
+              onDelete={onDelete}
+              selectionOrder={orderIdx >= 0 ? orderIdx + 1 : null}
+              onToggleSelectAI={onToggleSelectAI}
+            />
+          );
+        })}
       </div>
 
       {safeDocs.length > 0 && (

@@ -212,6 +212,7 @@ export function RbactTab() {
                         <option value="admin">Admin</option>
                         <option value="hr_manager">HR Manager</option>
                         <option value="department_manager">Department Manager</option>
+                        <option value="accountant">Accountant (Kế toán)</option>
                         <option value="employee">Employee</option>
                       </select>
                     </div>
@@ -275,6 +276,7 @@ export function RbactTab() {
                     { name: 'admin', label: 'Admin', desc: 'Toàn quyền quản trị hệ thống' },
                     { name: 'hr_manager', label: 'HR Manager', desc: 'Quản lý nhân sự, lương & báo cáo' },
                     { name: 'department_manager', label: 'Department Manager', desc: 'Quản lý và duyệt đơn phòng ban' },
+                    { name: 'accountant', label: 'Accountant (Kế toán)', desc: 'Quản lý bảng lương, ứng lương & xuất báo cáo' },
                     { name: 'employee', label: 'Employee', desc: 'Quyền nhân viên cơ bản (Mặc định)' }
                   ].map(r => {
                     const isChecked = selectedRoleNames.includes(r.name);

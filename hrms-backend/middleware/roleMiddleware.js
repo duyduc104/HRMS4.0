@@ -6,8 +6,8 @@ const roleMiddleware = (...allowedRoles) => {
     }
 
     // Hỗ trợ cả truyền chuỗi roleMiddleware('admin', 'hr_manager') lẫn mảng roleMiddleware(['admin', 'hr_manager'])
-    const rolesList = allowedRoles.flat().map(r => r.toLowerCase().replace(' ', '_'));
-    const userRoles = (req.user.roles || [req.user.role]).map(r => typeof r === 'string' ? r.toLowerCase().replace(' ', '_') : r.name?.toLowerCase().replace(' ', '_'));
+    const rolesList = allowedRoles.flat().map(r => r.toLowerCase().replace(/\s+/g, '_'));
+    const userRoles = (req.user.roles || [req.user.role]).map(r => typeof r === 'string' ? r.toLowerCase().replace(/\s+/g, '_') : r.name?.toLowerCase().replace(/\s+/g, '_'));
 
     const hasAccess = rolesList.some(allowed => userRoles.includes(allowed));
     

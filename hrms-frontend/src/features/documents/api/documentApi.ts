@@ -25,6 +25,20 @@ export interface Document {
   };
 }
 
+export interface MultiDocChatMessage {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  createdAt?: string;
+}
+
+export interface MultiDocAISessionResponse {
+  documentIds: string[];
+  documents: Document[];
+  messages: MultiDocChatMessage[];
+  updatedAt?: string | null;
+}
+
 export const documentApi = {
   getDocuments: async (keyword?: string, categoryId?: string | null): Promise<Document[]> => {
     const response = await api.get('/documents', {
@@ -49,6 +63,32 @@ export const documentApi = {
 
   askAIDocument: async (id: string, question: string, history: any[] = []): Promise<{ answer: string }> => {
     const response = await api.post(`/documents/${id}/ask-ai`, { question, history });
+    return response.data;
+  },
+
+  getMultiDocAISession: async (): Promise<MultiDocAISessionResponse> => {
+    const response = await api.get('/documents/ai-session');
+    return response.data;
+  },
+
+  saveMultiDocAISelection: async (documentIds: string[]): Promise<MultiDocAISessionResponse> => {
+    const response = await api.put('/documents/ai-session/documents', { documentIds });
+    return response.data;
+  },
+
+  askAIMultiDocuments: async (
+    documentIds: string[],
+    question: string,
+    history: MultiDocChatMessage[] = []
+  ): Promise<{ answer: string; messages: MultiDocChatMessage[]; documentIds: string[] }> => {
+    const response = await api.post('/documents/ask-ai-multi', { documentIds, question, history });
+    return response.data;
+  },
+
+  clearMultiDocAISession: async (keepSelection = false): Promise<{ message: string }> => {
+    const response = await api.delete('/documents/ai-session', {
+      params: keepSelection ? { keepSelection: 'true' } : undefined
+    });
     return response.data;
   },
 
