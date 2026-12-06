@@ -15,7 +15,26 @@ import api from '../../services/api';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hrms_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const { theme } = useThemeStore();
+
+  const handleToggleCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('hrms_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const navigate = useNavigate();
   const { logout, user } = useAuthStore();
 
@@ -64,10 +83,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-bg text-text-primary flex">
       <SecurityViolationGuard>
-        <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+        <Sidebar
+          isOpen={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          isCollapsed={sidebarCollapsed}
+          onToggleCollapse={handleToggleCollapse}
+        />
         
-        <div className="flex-1 lg:pl-64 flex flex-col min-h-screen transition-all duration-300">
-          <Topbar onToggleSidebar={() => setSidebarOpen(true)} />
+        <div className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-64'}`}>
+          <Topbar
+            onToggleSidebar={() => setSidebarOpen(true)}
+            sidebarCollapsed={sidebarCollapsed}
+          />
           
           <main className="flex-1 mt-16 p-4 lg:p-6 overflow-x-hidden">
             <div className="max-w-7xl mx-auto">

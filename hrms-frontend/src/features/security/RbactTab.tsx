@@ -127,61 +127,67 @@ export function RbactTab() {
     <div className="space-y-6">
       
       {/* Top Action Bar */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-surface-alt p-4 rounded-xl border border-border">
-        <div>
-          <h3 className="font-bold text-base flex items-center gap-2 text-text-primary">
-            <ShieldCheck className="w-5 h-5 text-brand-500" />
-            Quản lý Vai trò System Roles
-          </h3>
-          <p className="text-xs text-text-sec mt-0.5">Phân quyền vai trò truy cập chính (Admin, HR Manager, Manager, Employee) cho nhân sự trong công ty.</p>
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-surface p-4 rounded-2xl border border-border shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-sm text-text-primary">
+              Quản lý Vai trò Hệ thống (RBAC)
+            </h3>
+            <p className="text-xs text-text-muted mt-0.5">
+              Phân quyền vai trò truy cập cho từng nhân sự trong tổ chức.
+            </p>
+          </div>
         </div>
 
-        <Button onClick={() => handleOpenAssignModal()}>
-          <UserPlus className="w-4 h-4 mr-2" /> Phân Vai Trò Cho Nhân Viên
+        <Button size="sm" className="h-9 rounded-xl text-xs font-semibold shrink-0" onClick={() => handleOpenAssignModal()}>
+          <UserPlus className="w-3.5 h-3.5 mr-1.5" /> Phân vai trò
         </Button>
       </div>
 
       {loading ? (
-        <div className="p-12 text-center text-text-muted animate-pulse">Đang tải vai trò hệ thống...</div>
+        <div className="p-12 text-center text-sm text-text-muted animate-pulse">Đang tải vai trò hệ thống...</div>
       ) : (
         /* Role Cards Grid */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {roles.map((role) => {
             const roleEmps = employees.filter(e => (e.roles || []).some((r: any) => r.name === role.name));
             return (
-              <Card key={role.id} className="p-5 flex flex-col justify-between hover:shadow-lg transition-all border border-border">
+              <Card key={role.id} className="p-5 rounded-2xl flex flex-col justify-between hover:shadow-md hover:border-brand-500/30 transition-all border border-border">
                 <div>
-                  <div className="flex justify-between items-start mb-3">
-                    <div className={`p-3 rounded-xl ${
-                      role.name === 'admin' 
-                        ? 'bg-rose-50 dark:bg-rose-900/20 text-rose-600' 
+                  <div className="flex justify-between items-start mb-3.5">
+                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                      role.name === 'admin'
+                        ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
                         : role.name === 'hr_manager'
-                        ? 'bg-purple-50 dark:bg-purple-900/20 text-purple-600'
+                        ? 'bg-violet-500/12 text-violet-600 dark:text-violet-400'
                         : role.name === 'department_manager'
-                        ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-600'
+                        ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
                         : role.name === 'team_lead'
-                        ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600'
-                        : 'bg-brand-50 dark:bg-brand-900/20 text-brand-600'
+                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-brand-500/12 text-brand-600 dark:text-brand-400'
                     }`}>
-                      <Shield className="w-6 h-6" />
+                      <Shield className="w-5 h-5" />
                     </div>
                     <Badge variant={role.name === 'admin' ? 'danger' : 'info'}>
                       {roleEmps.length} nhân viên
                     </Badge>
                   </div>
 
-                  <h3 className="font-bold text-lg text-text-primary mb-1">{role.displayName || role.name}</h3>
+                  <h3 className="font-bold text-base text-text-primary mb-1">{role.displayName || role.name}</h3>
                   <p className="text-xs text-text-sec leading-relaxed min-h-[36px]">{role.description || 'Vai trò hệ thống'}</p>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-border flex items-center justify-between">
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    className="w-full text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-900/20 font-semibold"
+                <div className="mt-4 pt-3.5 border-t border-border/70">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="w-full rounded-xl text-xs text-brand-600 dark:text-brand-400 hover:bg-brand-500/10 font-semibold"
                     onClick={() => { setSelectedRole(role); setIsViewRoleModalOpen(true); }}
                   >
-                    <Users className="w-4 h-4 mr-1.5" /> Xem nhân viên ({roleEmps.length})
+                    <Users className="w-3.5 h-3.5 mr-1.5" /> Xem nhân viên ({roleEmps.length})
                   </Button>
                 </div>
               </Card>

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Search, User, LayoutDashboard, Settings, ShieldAlert, FileText, MessageCircle, Moon, Sun, LogOut, BookOpen, Bot, Share2, Calendar, Mic, Wallet, Clock } from 'lucide-react';
 import api from '../../services/api';
@@ -169,20 +170,20 @@ export function CommandPalette({ isOpen, onClose, initialQuery = '' }: CommandPa
 
   if (!isOpen) return null;
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[15vh] px-4">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose}></div>
+      <div className="absolute inset-0 bg-black/45 backdrop-blur-xs" onClick={onClose}></div>
       
       {/* Modal */}
-      <div className="relative w-full max-w-2xl bg-surface border border-border rounded-xl shadow-2xl overflow-hidden animate-slide-up">
+      <div className="relative w-full max-w-2xl bg-surface border border-border rounded-2xl shadow-2xl overflow-hidden animate-slide-up">
         {/* Search Input */}
         <div className="flex items-center px-4 py-3 border-b border-border bg-surface-alt">
           <Search className="w-5 h-5 text-text-muted mr-3 shrink-0" />
           <input
             ref={inputRef}
             type="text"
-            className="flex-1 bg-transparent text-lg focus:outline-none text-text-primary placeholder:text-text-muted"
+            className="flex-1 bg-transparent border-0 text-lg outline-none focus:outline-none focus:ring-0 text-text-primary placeholder:text-text-muted"
             placeholder="Tìm kiếm ứng dụng, chức năng hoặc đồng nghiệp..."
             value={query}
             onChange={(e) => {
@@ -261,6 +262,7 @@ export function CommandPalette({ isOpen, onClose, initialQuery = '' }: CommandPa
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

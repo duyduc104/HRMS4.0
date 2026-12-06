@@ -1,11 +1,9 @@
 import { useState, useEffect } from 'react';
-import { GlobeLock, Activity, ShieldAlert, CheckCircle, Wifi, WifiOff, MonitorX } from 'lucide-react';
+import { GlobeLock, Activity, ShieldAlert, CheckCircle2, Wifi, WifiOff, MonitorX, Plus, Search, X } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { Card, CardBody, CardHeader, CardTitle } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
 import { Badge } from '../../components/ui/Badge/Badge';
-import { Tabs } from '../../components/ui/Tabs/Tabs';
 import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { Input } from '../../components/ui/Input/Input';
 import { Modal } from '../../components/ui/Modal/Modal';
@@ -27,6 +25,7 @@ export function WebFilterTab() {
   const [logFilterDate, setLogFilterDate] = useState<string>('');
   const [logFilterUser, setLogFilterUser] = useState<string>('');
   const [logAllUrls, setLogAllUrls] = useState<boolean>(true);
+  const [subTab, setSubTab] = useState<'logs' | 'rules' | 'extension'>('logs');
 
   const { token } = useAuthStore();
   const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
@@ -396,102 +395,128 @@ export function WebFilterTab() {
     return matchDate && matchUser;
   });
 
-  const subTabs = [
-    {
-      id: 'stats',
-      label: 'Thống kê',
-      content: (
-        <div className="space-y-6 animate-fade-in">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <Card className="bg-red-50 border-red-200">
-              <CardBody>
-                <div className="flex gap-2 text-red-600 font-bold items-center text-sm"><ShieldAlert className="w-4 h-4"/> Lượt BỊ CHẶN</div>
-                <p className="text-2xl mt-1 text-red-700 font-bold">{stats.totalBlocked}</p>
-              </CardBody>
-            </Card>
-            <Card className="bg-green-50 border-green-200">
-              <CardBody>
-                <div className="flex gap-2 text-green-600 font-bold items-center text-sm"><CheckCircle className="w-4 h-4"/> Lượt HỢP LỆ</div>
-                <p className="text-2xl mt-1 text-green-700 font-bold">{stats.totalAllowed}</p>
-              </CardBody>
-            </Card>
-            {offlineCount > 0 && (
-              <Card className="bg-orange-50 border-orange-300 animate-pulse">
-                <CardBody>
-                  <div className="flex gap-2 text-orange-600 font-bold items-center text-sm"><WifiOff className="w-4 h-4"/> Extension Offline</div>
-                  <p className="text-2xl mt-1 text-orange-700 font-bold">{offlineCount} nhân viên</p>
-                </CardBody>
-              </Card>
-            )}
-            {notInstalledCount > 0 && (
-              <Card className="bg-yellow-50 border-yellow-300">
-                <CardBody>
-                  <div className="flex gap-2 text-yellow-600 font-bold items-center text-sm"><MonitorX className="w-4 h-4"/> Chưa cài</div>
-                  <p className="text-2xl mt-1 text-yellow-700 font-bold">{notInstalledCount} nhân viên</p>
-                </CardBody>
-              </Card>
-            )}
+  return (
+    <div className="space-y-5">
+      {/* Top 4 KPI Stat Cards (Always visible, Dark-mode-safe) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-surface rounded-2xl border border-border shadow-xs p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-text-muted">Lượt bị chặn</p>
+            <p className="text-2xl font-bold text-red-500 mt-1 tabular-nums">{stats.totalBlocked}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-red-500/12 text-red-500 flex items-center justify-center shrink-0">
+            <ShieldAlert className="w-5 h-5" />
           </div>
         </div>
-      )
-    },
-    {
-      id: 'rules',
-      label: 'Quy tắc Blacklist',
-      content: (
-        <Card className="animate-fade-in">
-          <CardHeader className="flex flex-row items-center justify-between">
-            <div className="flex items-center gap-3">
-              <GlobeLock className="w-5 h-5 text-brand-500" />
-              <CardTitle>Quy tắc Blacklist</CardTitle>
-            </div>
-            <Button size="sm" onClick={() => {
+
+        <div className="bg-surface rounded-2xl border border-border shadow-xs p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-text-muted">Lượt hợp lệ</p>
+            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">{stats.totalAllowed}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className={`bg-surface rounded-2xl border shadow-xs p-4 flex items-center justify-between gap-3 ${offlineCount > 0 ? 'border-orange-500/40' : 'border-border'}`}>
+          <div>
+            <p className="text-xs font-semibold text-text-muted">Extension Offline</p>
+            <p className="text-2xl font-bold text-orange-500 mt-1 tabular-nums">{offlineCount}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-orange-500/12 text-orange-500 flex items-center justify-center shrink-0">
+            <WifiOff className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-surface rounded-2xl border border-border shadow-xs p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-text-muted">Chưa cài Extension</p>
+            <p className="text-2xl font-bold text-amber-500 mt-1 tabular-nums">{notInstalledCount}</p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-amber-500/12 text-amber-500 flex items-center justify-center shrink-0">
+            <MonitorX className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-navigation Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 bg-surface-alt border border-border/80 rounded-xl gap-1 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setSubTab('logs')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              subTab === 'logs'
+                ? 'bg-surface text-brand-600 dark:text-brand-400 shadow-xs ring-1 ring-border'
+                : 'text-text-sec hover:text-text-primary'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            Nhật ký truy cập
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-surface-alt text-text-muted">{filteredLogs.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('rules')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              subTab === 'rules'
+                ? 'bg-surface text-brand-600 dark:text-brand-400 shadow-xs ring-1 ring-border'
+                : 'text-text-sec hover:text-text-primary'
+            }`}
+          >
+            <GlobeLock className="w-3.5 h-3.5" />
+            Quy tắc Blacklist
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-surface-alt text-text-muted">{rules.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('extension')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              subTab === 'extension'
+                ? 'bg-surface text-brand-600 dark:text-brand-400 shadow-xs ring-1 ring-border'
+                : 'text-text-sec hover:text-text-primary'
+            }`}
+          >
+            <Wifi className="w-3.5 h-3.5" />
+            Trạng thái Extension
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-surface-alt text-text-muted">{extensionStatuses.length}</span>
+          </button>
+        </div>
+
+        {subTab === 'rules' && (
+          <Button
+            size="sm"
+            className="h-9 rounded-xl text-xs font-semibold"
+            onClick={() => {
               setNewRule({ id: null, urlPattern: '', type: 'blacklist', description: '', exemptedEmployeeIds: [] });
               setIsModalOpen(true);
-            }}>+ Thêm Luật</Button>
-          </CardHeader>
-          <div className="p-0">
-            <Table columns={ruleColumns} data={rules} pagination pageSize={5} />
-          </div>
-        </Card>
-      )
-    },
-    {
-      id: 'extension',
-      label: 'Trạng thái Extension',
-      content: (
-        <Card className="animate-fade-in">
-          <CardHeader>
-            <div className="flex items-center justify-between w-full">
-              <div className="flex items-center gap-3">
-                <Wifi className="w-5 h-5 text-brand-500" />
-                <CardTitle>Trạng thái Extension nhân viên</CardTitle>
-              </div>
-            </div>
-          </CardHeader>
-          <div className="p-0">
-            <Table columns={extensionColumns} data={extensionStatuses} pagination pageSize={10} />
-          </div>
-        </Card>
-      )
-    },
-    {
-      id: 'logs',
-      label: 'Nhật ký truy cập',
-      content: (
-        <Card className="animate-fade-in">
-          <CardHeader className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            }}
+          >
+            <Plus className="w-3.5 h-3.5 mr-1.5" /> Thêm luật mới
+          </Button>
+        )}
+      </div>
+
+      {/* Sub-tab: Access Logs */}
+      {subTab === 'logs' && (
+        <div className="bg-surface rounded-2xl border border-border shadow-sm overflow-hidden animate-fade-in">
+          <div className="px-5 py-4 border-b border-border/80 bg-surface-alt/35 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <Activity className="w-5 h-5 text-brand-500" />
+              <div className="w-8 h-8 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center shrink-0">
+                <Activity className="w-4 h-4" />
+              </div>
               <div>
-                <CardTitle>Nhật ký truy cập (Access Logs)</CardTitle>
+                <h2 className="text-sm font-bold text-text-primary">Nhật ký truy cập (Access Logs)</h2>
                 <div className="flex items-center gap-2 mt-1">
-                  <label className="text-xs text-text-sec">Chế độ ghi log:</label>
+                  <span className="text-[11px] text-text-muted">Chế độ ghi log:</span>
                   <label className="cursor-pointer flex items-center gap-2">
-                    <div className={`w-8 h-4.5 flex items-center rounded-full p-0.5 transition-colors ${logAllUrls ? 'bg-brand-500' : 'bg-gray-300 dark:bg-gray-700'}`}>
+                    <div className={`w-8 h-4.5 flex items-center rounded-full p-0.5 transition-colors ${logAllUrls ? 'bg-brand-500' : 'bg-border'}`}>
                       <div className={`bg-white w-3.5 h-3.5 rounded-full shadow-sm transform transition-transform ${logAllUrls ? 'translate-x-3.5' : 'translate-x-0'}`} />
                     </div>
-                    <span className="text-xs font-medium text-text-primary">
+                    <span className="text-[11px] font-semibold text-text-primary">
                       {logAllUrls ? 'Ghi toàn bộ URL' : 'Chỉ ghi URL bị chặn'}
                     </span>
                     <input type="checkbox" className="hidden" checked={logAllUrls} onChange={toggleLogSettings} />
@@ -499,43 +524,86 @@ export function WebFilterTab() {
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2 w-full md:w-auto">
-              <input 
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
                 type="date"
-                className="h-9 px-3 border border-border bg-surface rounded-md text-sm focus:ring-2 focus:ring-brand-500 outline-none"
+                className="h-9 px-3 border border-border bg-surface rounded-xl text-xs text-text-primary focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none"
                 value={logFilterDate}
                 onChange={(e) => setLogFilterDate(e.target.value)}
                 title="Lọc theo ngày"
               />
-              <input 
-                type="text"
-                placeholder="Tìm nhân viên..."
-                className="h-9 px-3 border border-border bg-surface rounded-md text-sm focus:ring-2 focus:ring-brand-500 outline-none min-w-[200px]"
-                value={logFilterUser}
-                onChange={(e) => setLogFilterUser(e.target.value)}
-              />
+              <div className="relative min-w-[200px] flex-1 sm:flex-initial">
+                <Search className="w-3.5 h-3.5 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Tìm nhân viên..."
+                  className="w-full h-9 pl-8 pr-7 border border-border bg-surface rounded-xl text-xs text-text-primary placeholder:text-text-muted focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 outline-none"
+                  value={logFilterUser}
+                  onChange={(e) => setLogFilterUser(e.target.value)}
+                />
+                {logFilterUser && (
+                  <button
+                    type="button"
+                    onClick={() => setLogFilterUser('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               {(logFilterDate || logFilterUser) && (
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
+                <button
+                  type="button"
                   onClick={() => { setLogFilterDate(''); setLogFilterUser(''); }}
+                  className="h-9 px-3 rounded-xl text-xs font-semibold text-text-sec hover:text-text-primary hover:bg-surface-alt transition-colors"
                 >
                   Xóa lọc
-                </Button>
+                </button>
               )}
             </div>
-          </CardHeader>
+          </div>
           <div className="p-0">
             <Table columns={logColumns} data={filteredLogs} pagination pageSize={15} />
           </div>
-        </Card>
-      )
-    }
-  ];
+        </div>
+      )}
 
-  return (
-    <div className="space-y-6">
-      <Tabs tabs={subTabs} defaultTab="stats" />
+      {/* Sub-tab: Rules */}
+      {subTab === 'rules' && (
+        <div className="bg-surface rounded-2xl border border-border shadow-sm overflow-hidden animate-fade-in">
+          <div className="px-5 py-4 border-b border-border/80 bg-surface-alt/35 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center">
+                <GlobeLock className="w-4 h-4" />
+              </div>
+              <h2 className="text-sm font-bold text-text-primary">Quy tắc Blacklist</h2>
+            </div>
+            <span className="text-xs text-text-muted font-medium">{rules.length} quy tắc</span>
+          </div>
+          <div className="p-0">
+            <Table columns={ruleColumns} data={rules} pagination pageSize={10} />
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab: Extension Status */}
+      {subTab === 'extension' && (
+        <div className="bg-surface rounded-2xl border border-border shadow-sm overflow-hidden animate-fade-in">
+          <div className="px-5 py-4 border-b border-border/80 bg-surface-alt/35 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center">
+                <Wifi className="w-4 h-4" />
+              </div>
+              <h2 className="text-sm font-bold text-text-primary">Trạng thái Extension nhân viên</h2>
+            </div>
+            <span className="text-xs text-text-muted font-medium">Tự cập nhật mỗi 30 giây</span>
+          </div>
+          <div className="p-0">
+            <Table columns={extensionColumns} data={extensionStatuses} pagination pageSize={10} />
+          </div>
+        </div>
+      )}
 
       {/* Modal thêm/sửa Rule */}
       <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={newRule.id ? "Sửa Luật Lọc Web" : "Thêm Luật Lọc Web mới"}>

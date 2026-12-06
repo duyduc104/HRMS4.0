@@ -1,9 +1,20 @@
 import { useState, useEffect } from 'react';
-import { Clock, Calendar as CalendarIcon, FileText, CheckCircle, Briefcase, Activity, CalendarClock, ArrowRight, User } from 'lucide-react';
-import { Card, CardBody, CardHeader, CardTitle } from '../../components/ui/Card/Card';
+import {
+  Clock,
+  Calendar as CalendarIcon,
+  FileText,
+  CheckCircle2,
+  Briefcase,
+  Activity,
+  CalendarClock,
+  ArrowRight,
+  User,
+  ScanFace,
+  MessageSquare,
+  Sparkles,
+} from 'lucide-react';
 import { Badge } from '../../components/ui/Badge/Badge';
 import { WeatherWidget } from '../../components/ui/WeatherWidget/WeatherWidget';
-import { Button } from '../../components/ui/Button/Button';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { leaveServices } from '../../services/leave';
 import { attendanceServices } from '../../services/attendance';
@@ -14,7 +25,7 @@ import { formatTime } from '../../utils/format';
 export function EmployeeDashboard() {
   const { user } = useAuthStore();
   const [time, setTime] = useState(new Date());
-  
+
   // Data States
   const [annualUsed, setAnnualUsed] = useState(0);
   const [latestPayslip, setLatestPayslip] = useState<any>(null);
@@ -29,60 +40,74 @@ export function EmployeeDashboard() {
 
   // 2. Gọi các API cần thiết
   useEffect(() => {
-    // 2.1 Fetch Ngày phép & Lịch sử đơn phép
-    leaveServices.getMyLeaves().then(leaves => {
-      // Tính ngày phép năm hiện tại đã dùng (loại trừ T7, CN và tính đủ Pending_HR/Pending_Admin)
-      const currentYear = new Date().getFullYear();
-      const used = leaves
-        .filter((l: any) => {
-          const year = new Date(l.startDate).getFullYear();
-          return l.leaveType === 'Annual' && year === currentYear && ['Approved', 'Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(l.status);
-        })
-        .reduce((total: number, l: any) => {
-          const start = new Date(l.startDate);
-          const end = new Date(l.endDate);
-          const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-          const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-          if (startDay.getTime() === endDay.getTime()) {
-            const dow = startDay.getDay();
-            if (dow === 0 || dow === 6) return total;
-            const hours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-            return total + (hours > 0 && hours <= 4.5 ? 0.5 : 1);
-          }
-          let workDays = 0;
-          const cur = new Date(startDay);
-          while (cur <= endDay) {
-            const dow = cur.getDay();
-            if (dow !== 0 && dow !== 6) workDays++;
-            cur.setDate(cur.getDate() + 1);
-          }
-          return total + workDays;
-        }, 0);
-      setAnnualUsed(used);
+    leaveServices
+      .getMyLeaves()
+      .then((leaves) => {
+        const currentYear = new Date().getFullYear();
+        const used = leaves
+          .filter((l: any) => {
+            const year = new Date(l.startDate).getFullYear();
+            return (
+              l.leaveType === 'Annual' &&
+              year === currentYear &&
+              ['Approved', 'Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(
+                l.status
+              )
+            );
+          })
+          .reduce((total: number, l: any) => {
+            const start = new Date(l.startDate);
+            const end = new Date(l.endDate);
+            const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+            const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+            if (startDay.getTime() === endDay.getTime()) {
+              const dow = startDay.getDay();
+              if (dow === 0 || dow === 6) return total;
+              const hours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
+              return total + (hours > 0 && hours <= 4.5 ? 0.5 : 1);
+            }
+            let workDays = 0;
+            const cur = new Date(startDay);
+            while (cur <= endDay) {
+              const dow = cur.getDay();
+              if (dow !== 0 && dow !== 6) workDays++;
+              cur.setDate(cur.getDate() + 1);
+            }
+            return total + workDays;
+          }, 0);
+        setAnnualUsed(used);
 
-      // Lấy 3 đơn phép gần nhất
-      const sortedLeaves = [...leaves].sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setRecentLeaves(sortedLeaves.slice(0, 3));
-    }).catch(console.error);
+        const sortedLeaves = [...leaves].sort(
+          (a: any, b: any) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        setRecentLeaves(sortedLeaves.slice(0, 4));
+      })
+      .catch(console.error);
 
-    // 2.2 Fetch Phiếu lương gần nhất
-    api.get('/payroll/me').then(res => {
-      const payslips = Array.isArray(res.data) ? res.data : (res.data.payrolls || []);
-      const validPayslips = payslips.filter((p: any) => p.status === 'Approved' || p.status === 'Paid');
-      if (validPayslips.length > 0) {
-        validPayslips.sort((a: any, b: any) => {
-          if (a.periodYear !== b.periodYear) return b.periodYear - a.periodYear;
-          return b.periodMonth - a.periodMonth;
-        });
-        setLatestPayslip(validPayslips[0]);
-      }
-    }).catch(console.error);
+    api
+      .get('/payroll/me')
+      .then((res) => {
+        const payslips = Array.isArray(res.data) ? res.data : res.data.payrolls || [];
+        const validPayslips = payslips.filter(
+          (p: any) => p.status === 'Approved' || p.status === 'Paid'
+        );
+        if (validPayslips.length > 0) {
+          validPayslips.sort((a: any, b: any) => {
+            if (a.periodYear !== b.periodYear) return b.periodYear - a.periodYear;
+            return b.periodMonth - a.periodMonth;
+          });
+          setLatestPayslip(validPayslips[0]);
+        }
+      })
+      .catch(console.error);
 
-    // 2.3 Fetch Điểm danh hôm nay
-    attendanceServices.getToday().then(res => {
-      setTodayAttendance(res.attendance);
-    }).catch(console.error);
-
+    attendanceServices
+      .getToday()
+      .then((res) => {
+        setTodayAttendance(res.attendance);
+      })
+      .catch(console.error);
   }, []);
 
   const getGreeting = () => {
@@ -102,253 +127,314 @@ export function EmployeeDashboard() {
   const remainingLeaves = Math.max(12 - annualUsed, 0);
 
   return (
-    <div className="space-y-8 pb-10">
-      
+    <div className="space-y-6 pb-8">
       {/* 1. HERO BANNER */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-brand-600 to-indigo-800 text-white shadow-xl shadow-brand-500/20">
-        {/* Background decorative elements */}
-        <div className="absolute top-0 right-0 -mt-20 -mr-20 w-80 h-80 bg-white/10 rounded-full blur-3xl"></div>
-        <div className="absolute bottom-0 left-0 -mb-20 -ml-20 w-60 h-60 bg-brand-400/20 rounded-full blur-2xl"></div>
-        
-        <div className="relative p-8 md:p-10 flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="flex-1 text-center md:text-left">
-            <h1 className="text-3xl md:text-4xl font-bold mb-2 flex items-center justify-center md:justify-start gap-3">
-              {getGreeting()}, {user?.fullName || user?.name || 'Bạn'}! <span className="animate-wave inline-block origin-[70%_70%]">👋</span>
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-brand-600 via-indigo-600 to-indigo-800 text-white shadow-xl shadow-brand-500/20">
+        <div className="absolute top-0 right-0 -mt-20 -mr-20 w-80 h-80 bg-white/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 left-0 -mb-20 -ml-20 w-60 h-60 bg-brand-400/20 rounded-full blur-2xl pointer-events-none" />
+
+        <div className="relative p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div className="flex-1 min-w-0">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-[11px] font-semibold mb-3">
+              <Sparkles className="w-3 h-3" />
+              {time.toLocaleDateString('vi-VN', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              })}
+              <span>·</span>
+              <span className="font-mono tabular-nums">
+                {time.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
+              {getGreeting()}, {user?.fullName || user?.name || 'Bạn'}!
             </h1>
-            <p className="text-brand-100 mb-6 text-lg">
-              Hôm nay là {time.toLocaleDateString('vi-VN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+            <p className="text-white/80 text-sm mt-1.5">
+              Chúc bạn một ngày làm việc tràn đầy năng lượng và hiệu quả.
             </p>
-            
-            <div className="inline-flex items-center gap-3 bg-white/10 backdrop-blur-md border border-white/20 px-5 py-2.5 rounded-full text-sm font-medium">
-              {todayAttendance?.checkInTime ? (
-                <>
-                  <div className="w-2.5 h-2.5 rounded-full bg-green-400 animate-pulse"></div>
-                  <span>Đã Check-in lúc {formatTime(todayAttendance.checkInTime)}</span>
-                </>
-              ) : (
-                <>
-                  <div className="w-2.5 h-2.5 rounded-full bg-amber-400"></div>
-                  <span>Bạn chưa chấm công hôm nay</span>
-                </>
+
+            <div className="flex flex-wrap items-center gap-2.5 mt-5">
+              <div className="inline-flex items-center gap-2.5 bg-white/12 backdrop-blur-md border border-white/20 px-4 py-2 rounded-full text-xs font-semibold">
+                {todayAttendance?.checkInTime ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    <span>Đã Check-in lúc {formatTime(todayAttendance.checkInTime)}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-amber-300" />
+                    <span>Bạn chưa chấm công hôm nay</span>
+                  </>
+                )}
+              </div>
+
+              {!todayAttendance?.checkInTime && (
+                <Link
+                  to="/attendance"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-brand-700 hover:bg-white/90 text-xs font-bold shadow-sm transition-colors"
+                >
+                  <ScanFace className="w-3.5 h-3.5" />
+                  Chấm công ngay
+                </Link>
               )}
             </div>
           </div>
 
-          <div className="shrink-0 scale-110 md:scale-100 transform origin-right">
+          <div className="shrink-0">
             <WeatherWidget />
           </div>
         </div>
       </div>
 
       {/* 2. METRIC CARDS */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* Card 1: Chấm công */}
-        <Card className="hover:shadow-lg transition-all duration-300 border-t-4 border-t-blue-500">
-          <CardBody className="p-6">
-            <div className="flex justify-between items-start mb-4">
-              <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 rounded-xl">
-                <Clock className="w-6 h-6" />
-              </div>
-              <Badge variant="default" className="bg-blue-100 text-blue-700">Hôm nay</Badge>
+        <div className="bg-surface rounded-2xl border border-border shadow-xs hover:shadow-md hover:border-brand-500/25 transition-all p-5 flex flex-col justify-between">
+          <div className="flex justify-between items-start mb-4">
+            <div className="w-10 h-10 bg-blue-500/12 text-blue-600 dark:text-blue-400 rounded-xl flex items-center justify-center">
+              <Clock className="w-5 h-5" />
             </div>
-            <h3 className="text-text-sec font-medium mb-1">Giờ làm việc</h3>
-            <div className="flex justify-between items-end mt-4">
-              <div>
-                <p className="text-xs text-text-muted mb-1">Check-in</p>
-                <p className="text-xl font-bold">{todayAttendance?.checkInTime ? formatTime(todayAttendance.checkInTime) : '--:--'}</p>
-              </div>
-              <div className="w-px h-8 bg-border"></div>
-              <div className="text-right">
-                <p className="text-xs text-text-muted mb-1">Check-out</p>
-                <p className="text-xl font-bold">{todayAttendance?.checkOutTime ? formatTime(todayAttendance.checkOutTime) : '--:--'}</p>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Card 2: Ngày phép */}
-        <Card className="hover:shadow-lg transition-all duration-300 border-t-4 border-t-emerald-500">
-          <CardBody className="p-6">
-            <div className="flex justify-between items-start mb-4">
-              <div className="p-3 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 rounded-xl">
-                <CalendarIcon className="w-6 h-6" />
-              </div>
-              <Link to="/leave" className="text-xs font-medium text-emerald-600 hover:underline">Chi tiết &rarr;</Link>
-            </div>
-            <h3 className="text-text-sec font-medium mb-4">Quỹ phép năm</h3>
-            
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-3xl font-bold text-emerald-600">{remainingLeaves}</p>
-                <p className="text-xs text-text-muted">Ngày còn lại</p>
-              </div>
-              
-              {/* Circular Progress */}
-              <div className="relative w-16 h-16">
-                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                  <path
-                    className="text-surface-alt stroke-current"
-                    strokeWidth="3"
-                    fill="none"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  />
-                  <path
-                    className="text-emerald-500 stroke-current"
-                    strokeWidth="3"
-                    strokeDasharray={`${leavePercentage}, 100`}
-                    strokeLinecap="round"
-                    fill="none"
-                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex items-center justify-center text-xs font-bold">
-                  {annualUsed}/12
-                </div>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Card 3: Lương */}
-        <Card className="hover:shadow-lg transition-all duration-300 border-t-4 border-t-purple-500 relative overflow-hidden group">
-          <div className="absolute -right-4 -bottom-4 opacity-5 group-hover:scale-110 transition-transform duration-500">
-            <Briefcase className="w-32 h-32" />
+            <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/12 text-blue-600 dark:text-blue-400">
+              Hôm nay
+            </span>
           </div>
-          <CardBody className="p-6 relative z-10">
-            <div className="flex justify-between items-start mb-4">
-              <div className="p-3 bg-purple-50 dark:bg-purple-900/20 text-purple-600 rounded-xl">
-                <FileText className="w-6 h-6" />
-              </div>
-              {latestPayslip && (
-                <Badge variant={latestPayslip.status === 'Paid' ? 'active' : 'default'} className="bg-purple-100 text-purple-700">
-                  Tháng {latestPayslip.periodMonth}/{latestPayslip.periodYear}
-                </Badge>
-              )}
+          <p className="text-xs font-semibold text-text-muted mb-3">Giờ làm việc</p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl bg-surface-alt/70 border border-border/60 p-3">
+              <p className="text-[11px] text-text-muted">Check-in</p>
+              <p className="text-lg font-mono font-bold text-text-primary mt-0.5 tabular-nums">
+                {todayAttendance?.checkInTime ? formatTime(todayAttendance.checkInTime) : '--:--'}
+              </p>
             </div>
-            <h3 className="text-text-sec font-medium mb-1">Thực nhận gần nhất</h3>
+            <div className="rounded-xl bg-surface-alt/70 border border-border/60 p-3">
+              <p className="text-[11px] text-text-muted">Check-out</p>
+              <p className="text-lg font-mono font-bold text-text-primary mt-0.5 tabular-nums">
+                {todayAttendance?.checkOutTime ? formatTime(todayAttendance.checkOutTime) : '--:--'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 2: Quỹ phép năm */}
+        <div className="bg-surface rounded-2xl border border-border shadow-xs hover:shadow-md hover:border-emerald-500/25 transition-all p-5 flex flex-col justify-between">
+          <div className="flex justify-between items-start mb-3">
+            <div className="w-10 h-10 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 rounded-xl flex items-center justify-center">
+              <CalendarIcon className="w-5 h-5" />
+            </div>
+            <Link
+              to="/leave"
+              className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+            >
+              Chi tiết <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+          <p className="text-xs font-semibold text-text-muted mb-2">Quỹ phép năm</p>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-3xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {remainingLeaves}
+              </p>
+              <p className="text-xs text-text-muted mt-0.5">Ngày phép còn lại</p>
+            </div>
+            <div className="relative w-16 h-16 shrink-0">
+              <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
+                <path
+                  className="text-surface-alt stroke-current"
+                  strokeWidth="3.5"
+                  fill="none"
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+                <path
+                  className="text-emerald-500 stroke-current"
+                  strokeWidth="3.5"
+                  strokeDasharray={`${leavePercentage}, 100`}
+                  strokeLinecap="round"
+                  fill="none"
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+              </svg>
+              <div className="absolute inset-0 flex items-center justify-center text-[11px] font-bold text-text-primary tabular-nums">
+                {annualUsed}/12
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 3: Lương gần nhất */}
+        <div className="bg-surface rounded-2xl border border-border shadow-xs hover:shadow-md hover:border-violet-500/25 transition-all p-5 relative overflow-hidden group flex flex-col justify-between">
+          <div className="absolute -right-4 -bottom-4 opacity-[0.04] group-hover:scale-110 transition-transform duration-500 pointer-events-none">
+            <Briefcase className="w-28 h-28" />
+          </div>
+          <div className="flex justify-between items-start mb-3 relative z-10">
+            <div className="w-10 h-10 bg-violet-500/12 text-violet-600 dark:text-violet-400 rounded-xl flex items-center justify-center">
+              <FileText className="w-5 h-5" />
+            </div>
+            {latestPayslip && (
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-violet-500/12 text-violet-600 dark:text-violet-400">
+                Tháng {latestPayslip.periodMonth}/{latestPayslip.periodYear}
+              </span>
+            )}
+          </div>
+          <div className="relative z-10">
+            <p className="text-xs font-semibold text-text-muted mb-1">Thực nhận gần nhất</p>
             {latestPayslip ? (
-              <div className="mt-4">
-                <p className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-purple-600 to-brand-500">
-                  {latestPayslip.netSalary ? parseInt(latestPayslip.netSalary).toLocaleString('vi-VN') : (parseInt(latestPayslip.baseSalary || 0) + parseInt(latestPayslip.overtimePay || 0) - parseInt(latestPayslip.deductions || 0)).toLocaleString('vi-VN')} ₫
+              <>
+                <p className="text-2xl font-bold font-mono tabular-nums bg-clip-text text-transparent bg-gradient-to-r from-violet-600 to-brand-500 dark:from-violet-400 dark:to-brand-400 mt-1">
+                  {latestPayslip.netSalary
+                    ? parseInt(latestPayslip.netSalary).toLocaleString('vi-VN')
+                    : (
+                        parseInt(latestPayslip.baseSalary || 0) +
+                        parseInt(latestPayslip.overtimePay || 0) -
+                        parseInt(latestPayslip.deductions || 0)
+                      ).toLocaleString('vi-VN')}{' '}
+                  ₫
                 </p>
-                <p className="text-xs text-text-muted mt-2 flex items-center gap-1">
-                  <CheckCircle className="w-3 h-3 text-green-500" />
+                <p className="text-xs text-text-muted mt-2 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                   {latestPayslip.status === 'Paid' ? 'Đã thanh toán' : 'Đã duyệt, chờ thanh toán'}
                 </p>
-              </div>
+              </>
             ) : (
-              <p className="text-sm text-text-muted mt-4">Chưa có dữ liệu lương.</p>
+              <p className="text-xs text-text-muted mt-3">Chưa có dữ liệu phiếu lương.</p>
             )}
-          </CardBody>
-        </Card>
-
+          </div>
+        </div>
       </div>
 
-      {/* 3. DETAILS & ACTIONS */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
-        {/* Lịch sử hoạt động (Cột lớn) */}
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row justify-between items-center border-b border-border pb-4">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Activity className="w-5 h-5 text-brand-500" />
-              Đơn nghỉ phép gần đây
-            </CardTitle>
-            <Link to="/leave">
-              <Button variant="ghost" size="sm" className="text-brand-600">Xem tất cả</Button>
+      {/* 3. DETAILS & QUICK ACTIONS */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* Đơn nghỉ phép gần đây */}
+        <div className="lg:col-span-2 bg-surface rounded-2xl border border-border shadow-sm overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-border/80 bg-surface-alt/35 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center">
+                <Activity className="w-4 h-4" />
+              </div>
+              <h2 className="text-sm font-bold text-text-primary">Đơn nghỉ phép gần đây</h2>
+            </div>
+            <Link
+              to="/leave"
+              className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline inline-flex items-center gap-1"
+            >
+              Xem tất cả <ArrowRight className="w-3 h-3" />
             </Link>
-          </CardHeader>
-          <CardBody className="p-0">
+          </div>
+
+          <div className="flex-1">
             {recentLeaves.length > 0 ? (
-              <div className="divide-y divide-border">
+              <div className="divide-y divide-border/70">
                 {recentLeaves.map((leave, idx) => (
-                  <div key={idx} className="p-4 hover:bg-surface-alt transition-colors flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 rounded-full bg-surface-alt flex items-center justify-center text-text-sec border border-border">
-                        <CalendarClock className="w-5 h-5" />
+                  <div
+                    key={idx}
+                    className="px-5 py-3.5 hover:bg-surface-alt/50 transition-colors flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-surface-alt flex items-center justify-center text-text-sec border border-border/70 shrink-0">
+                        <CalendarClock className="w-4 h-4" />
                       </div>
-                      <div>
-                        <p className="font-medium">Nghỉ {leave.leaveType === 'Annual' ? 'Phép năm' : leave.leaveType}</p>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm text-text-primary truncate">
+                          Nghỉ {leave.leaveType === 'Annual' ? 'Phép năm' : leave.leaveType}
+                        </p>
                         <p className="text-xs text-text-muted mt-0.5">
-                          {new Date(leave.startDate).toLocaleDateString('vi-VN')} - {new Date(leave.endDate).toLocaleDateString('vi-VN')}
+                          {new Date(leave.startDate).toLocaleDateString('vi-VN')} –{' '}
+                          {new Date(leave.endDate).toLocaleDateString('vi-VN')}
                         </p>
                       </div>
                     </div>
-                    <div>
-                      {getLeaveStatusBadge(leave.status)}
-                    </div>
+                    <div className="shrink-0">{getLeaveStatusBadge(leave.status)}</div>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="p-8 text-center text-text-muted">
-                Bạn chưa gửi đơn xin nghỉ nào gần đây.
-              </div>
-            )}
-          </CardBody>
-        </Card>
-
-        {/* Thao tác nhanh (Grid 2x2) */}
-        <div className="space-y-4">
-          <h3 className="font-semibold text-lg flex items-center gap-2 px-1">
-            Thao tác nhanh
-          </h3>
-          <div className="grid grid-cols-2 gap-4">
-            
-            <Link to="/leave" className="group block">
-              <div className="h-full p-4 rounded-2xl border border-border bg-surface hover:bg-emerald-50 dark:hover:bg-emerald-900/10 hover:border-emerald-200 transition-all duration-300">
-                <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
+              <div className="p-10 text-center">
+                <div className="w-11 h-11 rounded-2xl bg-surface-alt border border-border/70 flex items-center justify-center mx-auto mb-3 text-text-muted">
                   <CalendarIcon className="w-5 h-5" />
                 </div>
-                <p className="font-medium text-sm">Xin nghỉ phép</p>
+                <p className="text-xs font-semibold text-text-primary">Chưa có đơn nghỉ phép nào</p>
+                <p className="text-[11px] text-text-muted mt-1">
+                  Bạn có thể tạo đơn nghỉ phép mới bất kỳ lúc nào.
+                </p>
               </div>
-            </Link>
-
-            <Link to="/payroll" className="group block">
-              <div className="h-full p-4 rounded-2xl border border-border bg-surface hover:bg-purple-50 dark:hover:bg-purple-900/10 hover:border-purple-200 transition-all duration-300">
-                <div className="w-10 h-10 rounded-full bg-purple-100 text-purple-600 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <p className="font-medium text-sm">Xem phiếu lương</p>
-              </div>
-            </Link>
-
-            <Link to="/attendance" className="group block">
-              <div className="h-full p-4 rounded-2xl border border-border bg-surface hover:bg-blue-50 dark:hover:bg-blue-900/10 hover:border-blue-200 transition-all duration-300">
-                <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <p className="font-medium text-sm">Lịch sử chấm công</p>
-              </div>
-            </Link>
-
-            <Link to="/profile" className="group block">
-              <div className="h-full p-4 rounded-2xl border border-border bg-surface hover:bg-amber-50 dark:hover:bg-amber-900/10 hover:border-amber-200 transition-all duration-300">
-                <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
-                  <User className="w-5 h-5" />
-                </div>
-                <p className="font-medium text-sm">Hồ sơ cá nhân</p>
-              </div>
-            </Link>
-
+            )}
           </div>
-          
-          <Card className="bg-brand-50/50 dark:bg-brand-900/10 border-brand-200 mt-4 overflow-hidden">
-            <CardBody className="p-4 flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-brand-700 dark:text-brand-400">Bạn cần hỗ trợ?</p>
-                <p className="text-xs text-brand-600/70 mt-0.5">Hỏi đáp với HR Bot</p>
-              </div>
-              <Link to="/chat">
-                <Button size="sm" variant="outline" className="border-brand-300 text-brand-600 rounded-full px-3">
-                  Chat ngay <ArrowRight className="w-3 h-3 ml-1" />
-                </Button>
-              </Link>
-            </CardBody>
-          </Card>
         </div>
 
+        {/* Thao tác nhanh */}
+        <div className="space-y-4">
+          <div className="bg-surface rounded-2xl border border-border shadow-sm p-5">
+            <h3 className="text-sm font-bold text-text-primary mb-3.5">Thao tác nhanh</h3>
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                {
+                  to: '/leave',
+                  label: 'Xin nghỉ phép',
+                  icon: CalendarIcon,
+                  tint: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+                  hover: 'hover:border-emerald-500/35 hover:bg-emerald-500/5',
+                },
+                {
+                  to: '/payroll',
+                  label: 'Phiếu lương',
+                  icon: FileText,
+                  tint: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
+                  hover: 'hover:border-violet-500/35 hover:bg-violet-500/5',
+                },
+                {
+                  to: '/attendance',
+                  label: 'Chấm công',
+                  icon: Clock,
+                  tint: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',
+                  hover: 'hover:border-blue-500/35 hover:bg-blue-500/5',
+                },
+                {
+                  to: '/profile',
+                  label: 'Hồ sơ cá nhân',
+                  icon: User,
+                  tint: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
+                  hover: 'hover:border-amber-500/35 hover:bg-amber-500/5',
+                },
+              ].map((act) => {
+                const IconComp = act.icon;
+                return (
+                  <Link
+                    key={act.to}
+                    to={act.to}
+                    className={`group p-3.5 rounded-xl border border-border bg-surface-alt/40 transition-all ${act.hover}`}
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center mb-2.5 group-hover:scale-105 transition-transform ${act.tint}`}
+                    >
+                      <IconComp className="w-4 h-4" />
+                    </div>
+                    <p className="font-semibold text-xs text-text-primary">{act.label}</p>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-brand-500/8 border border-brand-500/20 p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <MessageSquare className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-text-primary">Cần trao đổi nhanh?</p>
+                <p className="text-[11px] text-text-muted truncate">Nhắn tin đồng nghiệp & HR</p>
+              </div>
+            </div>
+            <Link
+              to="/chat"
+              className="px-3 py-1.5 rounded-xl bg-surface border border-border hover:border-brand-500/40 text-brand-600 dark:text-brand-400 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
+            >
+              Chat <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
       </div>
     </div>
   );

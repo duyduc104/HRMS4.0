@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
-import { DollarSign, ArrowUpRight, ArrowDownRight, Printer, FileCheck, Download, Check, X, Landmark, RotateCcw, Lock, Eye } from 'lucide-react';
+import { DollarSign, ArrowUpRight, ArrowDownRight, Printer, FileCheck, Download, Check, X, Landmark, RotateCcw, Lock, Eye, Wallet, Search, Calculator, Users, CheckCircle2, ClipboardCheck } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { Card, CardHeader, CardTitle, CardFooter } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
@@ -38,6 +38,7 @@ export function Payroll() {
   const [checkOutTime, setCheckOutTime] = useState('');
   
   const [payrolls, setPayrolls] = useState<any[]>([]);
+  const [searchPayroll, setSearchPayroll] = useState('');
   const [loading, setLoading] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -162,15 +163,27 @@ export function Payroll() {
   }, [token, fetchPayroll]);
 
 
+  const filteredPayrolls = payrolls.filter((p) => {
+    const q = searchPayroll.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (p.employee?.fullName || '').toLowerCase().includes(q) ||
+      (p.employee?.code || '').toLowerCase().includes(q) ||
+      (p.employee?.department || '').toLowerCase().includes(q)
+    );
+  });
+
   const calculateStats = () => {
-    const totalGross = payrolls.reduce((sum, p) => sum + Number(p.baseSalary) + Number(p.allowance) + Number(p.overtimePay), 0);
-    const totalNet = payrolls.reduce((sum, p) => sum + Number(p.netSalary), 0);
-    const totalDeductions = payrolls.reduce((sum, p) => sum + Number(p.deductions) + Number(p.tax) + Number(p.advancePayment || 0), 0);
+    const source = filteredPayrolls;
+    const totalGross = source.reduce((sum, p) => sum + Number(p.baseSalary) + Number(p.allowance) + Number(p.overtimePay), 0);
+    const totalNet = source.reduce((sum, p) => sum + Number(p.netSalary), 0);
+    const totalDeductions = source.reduce((sum, p) => sum + Number(p.deductions) + Number(p.tax) + Number(p.advancePayment || 0), 0);
+    const paidCount = source.filter(p => p.status === 'Paid').length;
     return [
-      { label: 'Tổng lương Gross', value: formatCurrency(totalGross), trend: 'Theo dữ liệu', up: true },
-      { label: 'Tổng lương Net', value: formatCurrency(totalNet), trend: 'Thực tế', up: true },
-      { label: 'Tổng khấu trừ & Ứng', value: formatCurrency(totalDeductions), trend: 'Chính xác', up: false },
-      { label: 'Số phiếu lương', value: payrolls.length.toString(), trend: 'Nhân sự', up: true },
+      { label: 'Tổng lương Gross', value: formatCurrency(totalGross), trend: 'Thu nhập trước khấu trừ', up: true, icon: 'gross' as const },
+      { label: 'Tổng lương Net', value: formatCurrency(totalNet), trend: 'Thực nhận', up: true, icon: 'net' as const },
+      { label: 'Khấu trừ & Ứng lương', value: formatCurrency(totalDeductions), trend: 'Thuế, phạt & tạm ứng', up: false, icon: 'deduct' as const },
+      { label: 'Số phiếu lương', value: `${source.length}`, trend: `${paidCount} đã thanh toán`, up: true, icon: 'count' as const },
     ];
   };
 
@@ -270,19 +283,19 @@ export function Payroll() {
     )},
     { accessor: 'netSalary', label: 'Thực nhận', render: (item) => <span className="font-mono font-bold text-brand-600">{formatCurrency(item.netSalary)}</span> },
     { accessor: 'status', label: 'Trạng thái', render: (item) => {
-      let badgeClass = 'bg-yellow-100 text-yellow-700';
+      let badgeClass = 'bg-amber-500/12 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/20';
       let label = 'Chờ duyệt';
       if (item.status === 'Approved') {
-         badgeClass = 'bg-blue-100 text-blue-700';
+         badgeClass = 'bg-blue-500/12 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500/20';
          label = 'Đã duyệt';
       } else if (item.status === 'Paid') {
-         badgeClass = 'bg-green-100 text-green-700 border border-green-200';
+         badgeClass = 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/20';
          label = 'Đã thanh toán';
       }
       return (
         <div className="flex flex-col items-start gap-0.5">
           <span
-            className={`px-2 py-1 text-xs font-semibold rounded-md whitespace-nowrap inline-block ${badgeClass}`}
+            className={`px-2.5 py-1 text-[11px] font-semibold rounded-full whitespace-nowrap inline-block ${badgeClass}`}
             title={
               item.status === 'Paid' && item.paymentDate
                 ? `Thanh toán lúc: ${new Date(item.paymentDate).toLocaleString('vi-VN')}${item.transactionRef ? ` • Mã GD: ${item.transactionRef}` : ''}`
@@ -611,33 +624,68 @@ export function Payroll() {
     }
   };
 
+  const actionableExplanationsCount = pendingExplanations.filter(canActOnExplanation).length;
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-h2 font-bold mb-1">Bảng lương</h1>
-          <p className="text-text-sec">{isAdminOrHR ? 'Quản lý và duyệt bảng lương hàng tháng.' : 'Xem phiếu lương cá nhân của bạn.'}</p>
+    <div className="space-y-5">
+      {/* Page Header + Segmented Pill Tabs */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-brand-500 to-brand-700 text-white flex items-center justify-center shadow-md shadow-brand-500/20 shrink-0">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-text-primary tracking-tight">Bảng lương</h1>
+            <p className="text-xs text-text-muted mt-0.5">
+              {isAdminOrHR
+                ? 'Tính toán, phê duyệt, giải ngân và theo dõi bảng lương hàng tháng'
+                : 'Tra cứu phiếu lương cá nhân, tạm ứng và bảng kê công hàng tháng'}
+            </p>
+          </div>
         </div>
-        
-        <div className="flex gap-2 bg-surface-alt p-1 rounded-lg border border-border">
-          <button 
-            onClick={() => setActiveTab('payroll')} 
-            className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${activeTab === 'payroll' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
+
+        <div className="inline-flex p-1 bg-surface-alt border border-border/80 rounded-2xl gap-1 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setActiveTab('payroll')}
+            className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all inline-flex items-center gap-2 ${
+              activeTab === 'payroll'
+                ? 'bg-surface shadow-xs text-brand-600 dark:text-brand-400 ring-1 ring-border'
+                : 'text-text-sec hover:text-text-primary'
+            }`}
           >
+            <Wallet className="w-3.5 h-3.5" />
             Bảng lương
           </button>
-          <button 
-            onClick={() => setActiveTab('advance')} 
-            className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${activeTab === 'advance' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
+          <button
+            type="button"
+            onClick={() => setActiveTab('advance')}
+            className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all inline-flex items-center gap-2 ${
+              activeTab === 'advance'
+                ? 'bg-surface shadow-xs text-brand-600 dark:text-brand-400 ring-1 ring-border'
+                : 'text-text-sec hover:text-text-primary'
+            }`}
           >
+            <DollarSign className="w-3.5 h-3.5" />
             Ứng lương
           </button>
           {canApproveExplanations && (
-            <button 
-              onClick={() => setActiveTab('explanations')} 
-              className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${activeTab === 'explanations' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
+            <button
+              type="button"
+              onClick={() => setActiveTab('explanations')}
+              className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all inline-flex items-center gap-2 ${
+                activeTab === 'explanations'
+                  ? 'bg-surface shadow-xs text-brand-600 dark:text-brand-400 ring-1 ring-border'
+                  : 'text-text-sec hover:text-text-primary'
+              }`}
             >
-              Duyệt giải trình ({pendingExplanations.filter(canActOnExplanation).length})
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              Duyệt giải trình
+              {actionableExplanationsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-brand-600 text-white leading-none">
+                  {actionableExplanationsCount}
+                </span>
+              )}
             </button>
           )}
         </div>
@@ -646,12 +694,21 @@ export function Payroll() {
       {activeTab === 'advance' ? (
         <AdvanceRequest />
       ) : activeTab === 'explanations' ? (
-        <Card className="animate-fade-in">
-          <CardHeader>
-            <CardTitle>Giải trình & điều chỉnh chấm công ({pendingExplanations.filter(canActOnExplanation).length} đơn cần xử lý)</CardTitle>
-            <p className="text-xs text-text-muted mt-1">
-              Thứ tự bắt buộc: Trưởng nhóm duyệt (Cấp 1) → Trưởng phòng duyệt hoàn tất (Cấp 2). Ban Giám Đốc chỉ xem theo dõi (chỉ duyệt thay khi phòng ban khuyết Trưởng phòng).
-            </p>
+        <Card className="animate-fade-in rounded-2xl overflow-hidden border-border shadow-sm">
+          <CardHeader className="bg-surface-alt/35 border-b border-border/80">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <CardTitle className="text-base">
+                  Giải trình & điều chỉnh chấm công
+                </CardTitle>
+                <p className="text-xs text-text-muted mt-1">
+                  Thứ tự bắt buộc: Trưởng nhóm duyệt (Cấp 1) → Trưởng phòng duyệt hoàn tất (Cấp 2). Ban Giám Đốc chỉ xem theo dõi (chỉ duyệt thay khi phòng ban khuyết Trưởng phòng).
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-brand-500/12 text-brand-600 dark:text-brand-400">
+                {actionableExplanationsCount} đơn cần xử lý
+              </span>
+            </div>
           </CardHeader>
           <div className="p-0">
             <Table columns={pendingExplanationColumns} data={pendingExplanations} emptyState="Không có đơn giải trình chờ duyệt." pagination pageSize={10} />
@@ -659,84 +716,140 @@ export function Payroll() {
         </Card>
       ) : (
         <>
-          <div className="flex flex-wrap justify-end gap-2 items-center mb-4">
-            <select 
-              className="rounded-md border border-border bg-surface text-sm p-2 focus:ring-2 focus:ring-brand-500/30"
-              value={selectedPeriod}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
-            >
-              {monthOptions.map(period => (
-                <option key={period} value={period}>Tháng {period}</option>
-              ))}
-            </select>
+          {/* Unified Action Toolbar */}
+          <div className="bg-surface rounded-2xl border border-border shadow-xs p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+              <select
+                className="h-9 rounded-xl border border-border bg-surface-alt/60 focus:bg-surface text-xs font-semibold text-text-primary px-3 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                value={selectedPeriod}
+                onChange={(e) => setSelectedPeriod(e.target.value)}
+              >
+                {monthOptions.map(period => (
+                  <option key={period} value={period}>Kỳ tháng {period}</option>
+                ))}
+              </select>
+
+              {isAdminOrHR && (
+                <div className="relative flex-1 min-w-[180px] max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchPayroll}
+                    onChange={(e) => setSearchPayroll(e.target.value)}
+                    placeholder="Tìm nhân viên, phòng ban..."
+                    className="w-full h-9 pl-8 pr-7 rounded-xl border border-border bg-surface-alt/60 focus:bg-surface text-xs text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
+                  />
+                  {searchPayroll && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchPayroll('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {selectedIds.length > 0 && (
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-brand-500/12 text-brand-600 dark:text-brand-400">
+                  Đã chọn {selectedIds.length} phiếu
+                </span>
+              )}
+            </div>
+
             {isAdminOrHR && (
-              <>
-                <Button variant="outline" size="sm" onClick={handleCalculatePayroll} disabled={calculating}>
-                  {calculating ? 'Đang tính toán...' : 'Tính lương tự động'}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" size="sm" className="h-9 rounded-xl text-xs font-semibold" onClick={handleCalculatePayroll} disabled={calculating}>
+                  <Calculator className="w-3.5 h-3.5 mr-1.5" />
+                  {calculating ? 'Đang tính...' : 'Tính lương'}
                 </Button>
-                <Button variant="primary" size="sm" onClick={handleApprovePayroll}>
-                  <FileCheck className="w-4 h-4 mr-2" />
+                <Button variant="primary" size="sm" className="h-9 rounded-xl text-xs font-semibold" onClick={handleApprovePayroll}>
+                  <FileCheck className="w-3.5 h-3.5 mr-1.5" />
                   Duyệt & Gửi
                 </Button>
-                <Button variant="outline" size="sm" onClick={handleExportExcel} className="border-green-500 text-green-600 hover:bg-green-50">
-                  <Download className="w-4 h-4 mr-2" />
+                <Button variant="outline" size="sm" onClick={handleExportExcel} className="h-9 rounded-xl text-xs font-semibold border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10">
+                  <Download className="w-3.5 h-3.5 mr-1.5" />
                   Xuất Excel
                 </Button>
                 <Button
                   size="sm"
                   onClick={() => setIsWebhookSimulatorOpen(true)}
-                  className="bg-blue-600 hover:bg-blue-700 text-white"
+                  className="h-9 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
                 >
-                  <Landmark className="w-4 h-4 mr-1.5" />
-                  Sandbox SePay / Ngân hàng
+                  <Landmark className="w-3.5 h-3.5 mr-1.5" />
+                  Sandbox SePay
                 </Button>
                 {payrolls.some(p => p.status === 'Approved') && (
-                  <Button size="sm" onClick={handleBulkSimulatePayment} disabled={isSimulating} className="bg-orange-500 hover:bg-orange-600 text-white">
-                    <DollarSign className="w-4 h-4 mr-1.5" />
-                    Giải ngân nhanh tất cả
+                  <Button size="sm" onClick={handleBulkSimulatePayment} disabled={isSimulating} className="h-9 rounded-xl text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white">
+                    <DollarSign className="w-3.5 h-3.5 mr-1" />
+                    Giải ngân tất cả
                   </Button>
                 )}
-              </>
+              </div>
             )}
           </div>
 
       {isAdminOrHR ? (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {stats.map((s, i) => (
-              <Card key={i} className="p-5">
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="p-2 bg-brand-50 text-brand-600 rounded-md">
-                    <DollarSign className="w-5 h-5" />
+            {stats.map((s, i) => {
+              const iconStyle =
+                s.icon === 'net'
+                  ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                  : s.icon === 'deduct'
+                  ? 'bg-red-500/12 text-red-500'
+                  : s.icon === 'count'
+                  ? 'bg-violet-500/12 text-violet-600 dark:text-violet-400'
+                  : 'bg-brand-500/12 text-brand-600 dark:text-brand-400';
+              return (
+                <div key={i} className="bg-surface rounded-2xl border border-border shadow-xs p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <p className="text-xs font-semibold text-text-muted">{s.label}</p>
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${iconStyle}`}>
+                      {s.icon === 'count' ? (
+                        <Users className="w-4 h-4" />
+                      ) : s.icon === 'net' ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        <DollarSign className="w-4 h-4" />
+                      )}
+                    </div>
                   </div>
-                  <p className="text-sm font-medium text-text-muted">{s.label}</p>
+                  <div>
+                    <h3 className="text-xl font-bold text-text-primary tabular-nums tracking-tight">{s.value}</h3>
+                    <span className={`inline-flex items-center text-[11px] font-medium mt-1 ${s.up ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
+                      {s.up ? <ArrowUpRight className="w-3 h-3 mr-0.5" /> : <ArrowDownRight className="w-3 h-3 mr-0.5" />}
+                      {s.trend}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-end justify-between mt-4">
-                  <h3 className="text-2xl font-bold">{s.value}</h3>
-                  <span className={`flex items-center text-xs font-semibold ${s.up ? 'text-green-500' : 'text-red-500'}`}>
-                    {s.up ? <ArrowUpRight className="w-3 h-3 mr-0.5" /> : <ArrowDownRight className="w-3 h-3 mr-0.5" />}
-                    {s.trend}
-                  </span>
-                </div>
-              </Card>
-            ))}
+              );
+            })}
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Bảng lương chi tiết - Kỳ {selectedPeriod}</CardTitle>
+          <Card className="rounded-2xl overflow-hidden border-border shadow-sm">
+            <CardHeader className="bg-surface-alt/35 border-b border-border/80 flex flex-row items-center justify-between">
+              <CardTitle className="text-sm font-bold">Bảng lương chi tiết · Kỳ {selectedPeriod}</CardTitle>
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-500/12 text-brand-600 dark:text-brand-400">
+                {filteredPayrolls.length} nhân sự
+              </span>
             </CardHeader>
             <div className="p-0">
               {loading ? (
-                <div className="p-8 text-center text-text-muted animate-pulse">Đang tải bảng lương...</div>
-              ) : payrolls.length === 0 ? (
-                <div className="p-8 text-center text-text-muted">Chưa có dữ liệu lương kỳ này. Bấm "Tính lương tự động" để tạo.</div>
+                <div className="p-10 text-center text-sm text-text-muted animate-pulse">Đang tải bảng lương...</div>
+              ) : filteredPayrolls.length === 0 ? (
+                <div className="p-10 text-center text-sm text-text-muted">
+                  {payrolls.length === 0
+                    ? 'Chưa có dữ liệu lương kỳ này. Bấm "Tính lương" để khởi tạo.'
+                    : 'Không tìm thấy nhân sự phù hợp với từ khóa.'}
+                </div>
               ) : (
-                <Table columns={columns} data={payrolls} pagination pageSize={10} />
+                <Table columns={columns} data={filteredPayrolls} pagination pageSize={10} />
               )}
             </div>
-            <CardFooter className="bg-surface-alt/50 border-t border-border flex justify-between items-center text-sm">
-              <span className="text-text-muted">Đã hiển thị {payrolls.length} nhân viên</span>
+            <CardFooter className="bg-surface-alt/40 border-t border-border flex justify-between items-center text-xs">
+              <span className="text-text-muted">Hiển thị {filteredPayrolls.length} / {payrolls.length} nhân viên</span>
             </CardFooter>
           </Card>
         </>
@@ -744,25 +857,29 @@ export function Payroll() {
         /* Employee View */
         <div className="space-y-6 animate-fade-in">
           {loading ? (
-            <div className="p-12 text-center text-text-muted animate-pulse bg-surface rounded-xl border border-border">Đang tải phiếu lương...</div>
+            <div className="p-12 text-center text-sm text-text-muted animate-pulse bg-surface rounded-2xl border border-border">Đang tải phiếu lương...</div>
           ) : payrolls.length === 0 ? (
-            <div className="p-12 text-center text-text-muted bg-surface rounded-xl border border-border flex flex-col items-center">
-              <DollarSign className="w-12 h-12 text-text-muted/30 mb-4" />
-              Chưa có phiếu lương cho kỳ {selectedPeriod}.
+            <div className="p-12 text-center text-text-muted bg-surface rounded-2xl border border-border flex flex-col items-center">
+              <div className="w-12 h-12 rounded-2xl bg-surface-alt flex items-center justify-center mb-3">
+                <Wallet className="w-6 h-6 text-text-muted/60" />
+              </div>
+              <p className="text-sm font-semibold text-text-primary">Chưa có phiếu lương cho kỳ {selectedPeriod}</p>
+              <p className="text-xs text-text-muted mt-1">Vui lòng chọn kỳ lương khác hoặc chờ phòng HR chốt công.</p>
             </div>
           ) : (
-            <Card className="overflow-hidden">
-              <div className="p-6 border-b border-border bg-brand-50/50 dark:bg-brand-900/10 flex justify-between items-center">
+            <Card className="overflow-hidden rounded-2xl border-border shadow-sm">
+              <div className="p-6 border-b border-border bg-gradient-to-r from-brand-500/10 via-indigo-500/5 to-transparent flex flex-wrap justify-between items-center gap-4">
                 <div>
-                  <h2 className="text-xl font-bold text-brand-600">Phiếu lương tháng {selectedPeriod}</h2>
-                  <p className="text-sm text-text-sec mt-1">Nhân viên: <span className="font-medium text-text-primary">{user?.fullName}</span></p>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">Phiếu lương điện tử</p>
+                  <h2 className="text-xl font-bold text-text-primary mt-0.5">Kỳ tháng {selectedPeriod}</h2>
+                  <p className="text-xs text-text-sec mt-1">Nhân viên: <span className="font-semibold text-text-primary">{user?.fullName}</span></p>
                 </div>
-                <div className={`px-4 py-2 rounded-lg font-bold ${
+                <div className={`px-3.5 py-1.5 rounded-full text-xs font-bold ${
                   payrolls[0].status === 'Paid'
-                    ? 'bg-green-100 text-green-700'
+                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/20'
                     : payrolls[0].status === 'Approved'
-                      ? 'bg-blue-100 text-blue-700'
-                      : 'bg-yellow-100 text-yellow-700'
+                      ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500/20'
+                      : 'bg-amber-500/12 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/20'
                 }`}>
                   {payrolls[0].status === 'Paid'
                     ? 'Đã thanh toán'
@@ -773,22 +890,22 @@ export function Payroll() {
               </div>
               
               <div className="p-6">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-                  <div className="p-4 bg-surface-alt rounded-xl border border-border">
-                    <p className="text-sm text-text-muted mb-1">Lương cơ bản</p>
-                    <p className="font-mono text-lg font-semibold">{formatCurrency(payrolls[0].baseSalary)}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-7">
+                  <div className="p-4 bg-surface-alt/70 rounded-2xl border border-border">
+                    <p className="text-xs text-text-muted mb-1">Lương cơ bản</p>
+                    <p className="font-mono text-lg font-bold text-text-primary">{formatCurrency(payrolls[0].baseSalary)}</p>
                   </div>
-                  <div className="p-4 bg-brand-50 rounded-xl border border-brand-100 dark:bg-brand-900/20 dark:border-brand-800">
-                    <p className="text-sm text-brand-600 dark:text-brand-400 mb-1">Tổng giờ làm</p>
-                    <p className="font-mono text-lg font-bold text-brand-700 dark:text-brand-300">{Number(payrolls[0].workedHours || 0).toFixed(2)} h</p>
+                  <div className="p-4 bg-brand-500/10 rounded-2xl border border-brand-500/20">
+                    <p className="text-xs text-brand-600 dark:text-brand-400 mb-1">Tổng giờ làm</p>
+                    <p className="font-mono text-lg font-bold text-brand-600 dark:text-brand-300">{Number(payrolls[0].workedHours || 0).toFixed(2)} h</p>
                   </div>
-                  <div className="p-4 bg-surface-alt rounded-xl border border-border">
-                    <p className="text-sm text-text-muted mb-1">Phụ cấp</p>
-                    <p className="font-mono text-lg font-semibold">{formatCurrency(payrolls[0].allowance)}</p>
+                  <div className="p-4 bg-surface-alt/70 rounded-2xl border border-border">
+                    <p className="text-xs text-text-muted mb-1">Phụ cấp</p>
+                    <p className="font-mono text-lg font-bold text-text-primary">{formatCurrency(payrolls[0].allowance)}</p>
                   </div>
-                  <div className="p-4 bg-green-50 rounded-xl border border-green-100 dark:bg-green-900/20 dark:border-green-800">
-                    <p className="text-sm text-green-600 dark:text-green-400 mb-1">Thực nhận</p>
-                    <p className="font-mono text-2xl font-bold text-green-700 dark:text-green-300">{formatCurrency(payrolls[0].netSalary)}</p>
+                  <div className="p-4 bg-emerald-500/10 rounded-2xl border border-emerald-500/20">
+                    <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-1">Thực nhận (Net)</p>
+                    <p className="font-mono text-xl font-bold text-emerald-600 dark:text-emerald-300">{formatCurrency(payrolls[0].netSalary)}</p>
                   </div>
                 </div>
 
@@ -965,33 +1082,36 @@ export function Payroll() {
       )}
 
       {/* Chi tiết phiếu lương Modal */}
-      {detailsModalOpen && selectedEmployeePayroll && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-border flex justify-between items-center bg-surface-alt">
-              <h2 className="text-lg font-bold">Chi tiết phiếu lương - {selectedEmployeePayroll.employee?.fullName || user?.fullName}</h2>
-              <button onClick={() => setDetailsModalOpen(false)} className="text-text-muted hover:text-text-primary">
-                &times;
+      {detailsModalOpen && selectedEmployeePayroll && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-surface border border-border rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-4 border-b border-border flex justify-between items-center bg-surface-alt/60">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-600 dark:text-brand-400">Chi tiết phiếu lương · Kỳ {selectedPeriod}</p>
+                <h2 className="text-base font-bold text-text-primary mt-0.5">{selectedEmployeePayroll.employee?.fullName || user?.fullName}</h2>
+              </div>
+              <button onClick={() => setDetailsModalOpen(false)} className="p-1.5 rounded-xl text-text-muted hover:text-text-primary hover:bg-surface transition-colors">
+                <X className="w-5 h-5" />
               </button>
             </div>
             
-            <div className="p-4 overflow-y-auto flex-1 space-y-6">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="p-3 bg-surface-alt rounded-lg border border-border">
-                  <p className="text-xs text-text-muted">Lương cơ bản</p>
-                  <p className="font-mono font-medium">{formatCurrency(selectedEmployeePayroll.baseSalary)}</p>
+            <div className="p-5 overflow-y-auto flex-1 space-y-6">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+                <div className="p-3.5 bg-surface-alt/70 rounded-xl border border-border">
+                  <p className="text-[11px] text-text-muted">Lương cơ bản</p>
+                  <p className="font-mono font-bold text-sm text-text-primary mt-0.5">{formatCurrency(selectedEmployeePayroll.baseSalary)}</p>
                 </div>
-                <div className="p-3 bg-brand-50 rounded-lg border border-brand-100">
-                  <p className="text-xs text-brand-600">Tổng giờ làm</p>
-                  <p className="font-mono font-bold text-brand-700">{Number(selectedEmployeePayroll.workedHours || 0).toFixed(2)} h</p>
+                <div className="p-3.5 bg-brand-500/10 rounded-xl border border-brand-500/20">
+                  <p className="text-[11px] text-brand-600 dark:text-brand-400">Tổng giờ làm</p>
+                  <p className="font-mono font-bold text-sm text-brand-600 dark:text-brand-300 mt-0.5">{Number(selectedEmployeePayroll.workedHours || 0).toFixed(2)} h</p>
                 </div>
-                <div className="p-3 bg-surface-alt rounded-lg border border-border">
-                  <p className="text-xs text-text-muted">Phụ cấp</p>
-                  <p className="font-mono font-medium">{formatCurrency(selectedEmployeePayroll.allowance)}</p>
+                <div className="p-3.5 bg-surface-alt/70 rounded-xl border border-border">
+                  <p className="text-[11px] text-text-muted">Phụ cấp</p>
+                  <p className="font-mono font-bold text-sm text-text-primary mt-0.5">{formatCurrency(selectedEmployeePayroll.allowance)}</p>
                 </div>
-                <div className="p-3 bg-green-50 rounded-lg border border-green-100">
-                  <p className="text-xs text-green-600">Thực nhận</p>
-                  <p className="font-mono font-bold text-green-700">{formatCurrency(selectedEmployeePayroll.netSalary)}</p>
+                <div className="p-3.5 bg-emerald-500/10 rounded-xl border border-emerald-500/20">
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400">Thực nhận</p>
+                  <p className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-300 mt-0.5">{formatCurrency(selectedEmployeePayroll.netSalary)}</p>
                 </div>
               </div>
               
@@ -1076,11 +1196,12 @@ export function Payroll() {
                 )}
               </div>
             </div>
-            <div className="p-4 border-t border-border flex justify-end">
+            <div className="px-5 py-3.5 border-t border-border bg-surface-alt/40 flex justify-end">
               <Button variant="outline" onClick={() => setDetailsModalOpen(false)}>Đóng</Button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Simulate Modal cho Lương */}

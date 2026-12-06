@@ -1,4 +1,5 @@
-import { Bell, Search, Sun, Moon, Menu, LogOut, User, Mic, Loader2, Download } from 'lucide-react';
+import { Bell, Search, Sun, Moon, Menu, Mic, Loader2, Download } from 'lucide-react';
+// import { LogOut, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -7,21 +8,23 @@ import { io } from 'socket.io-client';
 import { useThemeStore } from '../../stores/useThemeStore';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { toast } from '../../stores/useToastStore';
-import { Avatar } from '../ui/Avatar/Avatar';
+// import { Avatar } from '../ui/Avatar/Avatar';
 import api from '../../services/api';
 import { matchInstantVoiceCommand, stripVoiceCommandPrefixes } from '../../utils/voiceCommandMatcher';
 
 interface TopbarProps {
   onToggleSidebar: () => void;
+  sidebarCollapsed?: boolean;
 }
 
-export function Topbar({ onToggleSidebar }: TopbarProps) {
+export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProps) {
   const { theme, setTheme, lang, setLang } = useThemeStore();
-  const { user, token, logout } = useAuthStore();
+  const { user, token } = useAuthStore();
+  // const { logout } = useAuthStore();
   const { i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const [showDropdown, setShowDropdown] = useState(false);
+  // const [showDropdown, setShowDropdown] = useState(false);
   const [showNotifDropdown, setShowNotifDropdown] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [voicePaletteQuery, setVoicePaletteQuery] = useState('');
@@ -74,15 +77,15 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
   
-  const dropdownRef = useRef<HTMLDivElement>(null);
+  // const dropdownRef = useRef<HTMLDivElement>(null);
   const notifDropdownRef = useRef<HTMLDivElement>(null);
   const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setShowDropdown(false);
-      }
+      // if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+      //   setShowDropdown(false);
+      // }
       if (notifDropdownRef.current && !notifDropdownRef.current.contains(event.target as Node)) {
         setShowNotifDropdown(false);
       }
@@ -186,11 +189,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
     i18n.changeLanguage(newLang);
   };
 
-  const handleLogout = () => {
-    logout();
-    toast.info('Đã đăng xuất');
-    navigate('/login');
-  };
+  // const handleLogout = () => {
+  //   logout();
+  //   toast.info('Đã đăng xuất');
+  //   navigate('/login');
+  // };
 
   const openSearchWithQuery = (queryStr: string) => {
     setVoicePaletteQuery(queryStr);
@@ -293,7 +296,8 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   };
 
   return (
-    <header className="h-16 fixed top-0 right-0 left-0 lg:left-64 bg-surface border-b border-border z-30 flex items-center justify-between gap-4 lg:gap-6 px-4 lg:px-6 transition-all duration-300">
+    <>
+    <header className={`h-16 fixed top-0 right-0 left-0 ${sidebarCollapsed ? 'lg:left-[76px]' : 'lg:left-64'} bg-surface/95 backdrop-blur-xl border-b border-border/80 z-30 flex items-center justify-between gap-4 lg:gap-6 px-4 lg:px-6 transition-all duration-300`}>
       <div className="flex items-center gap-4 lg:gap-5 flex-1 min-w-0">
         <button 
           onClick={onToggleSidebar}
@@ -432,6 +436,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
           )}
         </div>
 
+        {/* Tạm ẩn phần tên/profile ở góc trên bên phải vì đã có thẻ hồ sơ ở góc dưới Sidebar
         <div className="h-8 w-px bg-border mx-1"></div>
 
         <div className="relative" ref={dropdownRef}>
@@ -464,16 +469,18 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
             </div>
           )}
         </div>
+        */}
       </div>
-
-      <CommandPalette 
-        isOpen={isCommandPaletteOpen} 
-        initialQuery={voicePaletteQuery}
-        onClose={() => {
-          setIsCommandPaletteOpen(false);
-          setVoicePaletteQuery('');
-        }} 
-      />
     </header>
+
+    <CommandPalette 
+      isOpen={isCommandPaletteOpen} 
+      initialQuery={voicePaletteQuery}
+      onClose={() => {
+        setIsCommandPaletteOpen(false);
+        setVoicePaletteQuery('');
+      }} 
+    />
+    </>
   );
 }
