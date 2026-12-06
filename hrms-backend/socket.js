@@ -8,7 +8,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'secret_key';
 function setupSocket(server) {
   const io = new Server(server, {
     cors: {
-      origin: ['http://localhost:5173'],
+      origin: ['http://localhost:5173', 'http://127.0.0.1:5173', process.env.FRONTEND_URL].filter(Boolean),
       methods: ['GET', 'POST'],
       credentials: true
     }
@@ -33,7 +33,8 @@ function setupSocket(server) {
     socket.join(currentUserId);
 
     // Join admin room for system notifications
-    if (socket.user.role === 'admin' || socket.user.role === 'hr_manager' || socket.user.role === 'department_manager') {
+    const sRoles = Array.isArray(socket.user.roles) ? socket.user.roles : [socket.user.role];
+    if (sRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead'].includes(r))) {
       socket.join('admin_room');
     }
 

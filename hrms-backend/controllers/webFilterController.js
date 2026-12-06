@@ -75,16 +75,26 @@ exports.deleteRule = async (req, res) => {
 // Ham nay dung de lay danh sach nhat ky truy cap web cua toan bo nhan vien kem thong ke bi chan va cho phep
 exports.getLogs = async (req, res) => {
   try {
-    const logs = await WebAccessLog.findAll({
+    const rawLogs = await WebAccessLog.findAll({
       include: [{ 
         model: Employee, 
         as: 'employee',
-        attributes: ['id', 'fullName', 'email'],
+        attributes: ['id', 'fullName', 'email', 'username', 'code'],
         // required: false để LEFT JOIN — tránh mất log khi nhân viên đã bị xoá
         required: false,
       }],
       order: [['timestamp', 'DESC']],
       limit: 1000,
+    });
+
+    // Chuẩn hóa cả employee (chữ thường) và Employee (chữ hoa) để đồng bộ hoàn toàn với dữ liệu Socket realtime
+    const logs = rawLogs.map((l) => {
+      const json = l.toJSON();
+      return {
+        ...json,
+        employee: json.employee || null,
+        Employee: json.employee || null,
+      };
     });
 
     const stats = {
@@ -134,13 +144,17 @@ exports.addLog = async (req, res) => {
       browser
     });
 
-    const employee = await Employee.findByPk(employeeId, {
-      attributes: ['id', 'fullName', 'email']
-    });
+    const employee = employeeId
+      ? await Employee.findByPk(employeeId, {
+          attributes: ['id', 'fullName', 'email', 'username', 'code']
+        })
+      : null;
 
+    const empJson = employee ? employee.toJSON() : null;
     const logDataForSocket = {
       ...log.toJSON(),
-      Employee: employee ? employee.toJSON() : null
+      employee: empJson,
+      Employee: empJson
     };
 
     const io = req.app.get('io');
@@ -148,109 +162,118 @@ exports.addLog = async (req, res) => {
       io.emit('new_access_log', logDataForSocket);
     }
     
-    // === AI ANOMALY DETECTION (Redis-Optimized) ===
-    if (action === 'blocked' && io) {
+    // === AI ANOMALY DETECTION & AUTO SECURITY VIOLATION (SQL + Redis Resilient) ===
+    if (action === 'blocked' && employeeId) {
       const today = getVietnamDate();
-      
-      // 1. Redis INCR — atomic counter, ~0.1ms, tự động tạo key nếu chưa có
+      const dayStart = new Date(`${today}T00:00:00+07:00`);
+      const dayEnd = new Date(`${today}T23:59:59.999+07:00`);
+
+      // Đếm trực tiếp từ SQL WebAccessLog làm nguồn chuẩn (không bao giờ mất dữ liệu kể cả khi Redis tắt)
+      const blockedLogsToday = await WebAccessLog.findAll({
+        where: {
+          employeeId,
+          action: 'blocked',
+          timestamp: { [Op.between]: [dayStart, dayEnd] }
+        },
+        attributes: ['url'],
+        raw: true
+      });
+      const blockedCount = blockedLogsToday.length;
+      const urls = [...new Set(blockedLogsToday.map(l => l.url))].join(', ');
+
+      // Đồng bộ Redis counter (bọc try/catch an toàn nếu Redis offline)
       const redisKey = `blocked:${employeeId}:${today}`;
-      const blockedCount = await redisClient.incr(redisKey);
-      
-      // Đặt TTL 24h nếu là lần đầu (key vừa mới tạo)
-      if (blockedCount === 1) {
-        await redisClient.expire(redisKey, 86400); // 24 giờ
-      }
-      
-      // 2. Lấy ngưỡng cảnh báo (cache trong Redis, fallback SQL)
-      let threshold = 5;
-      const cachedThreshold = await redisClient.get('setting:BLOCKED_URL_THRESHOLD');
-      if (cachedThreshold) {
-        threshold = parseInt(cachedThreshold);
-      } else {
-        const setting = await Setting.findByPk('BLOCKED_URL_THRESHOLD');
-        if (setting) {
-          threshold = parseInt(setting.value);
-          await redisClient.set('setting:BLOCKED_URL_THRESHOLD', setting.value, { EX: 3600 });
-        }
-      }
-      
-      // 3. Kiểm tra trạng thái warned/locked (Redis EXISTS, ~0.05ms)
       const warnedKey = `warned:${employeeId}:${today}`;
       const lockedKey = `locked:${employeeId}:${today}`;
-      const isWarned = await redisClient.exists(warnedKey);
-      const isLocked = await redisClient.exists(lockedKey);
-      
-      if (isLocked) {
-        // ĐÃ BỊ KHÓA → force-logout lại (phòng trường hợp NV login lại bằng cách khác)
-        io.to(employeeId).emit('admin_force_logout');
-      } else if (isWarned) {
-        // ĐÃ CẢNH BÁO + VẪN VÀO URL CẤM → AUTO-LOGOUT
-        await redisClient.set(lockedKey, '1', { EX: 86400 });
-        
-        // Tạo bản ghi SecurityViolation
-        const blockedLogs = await WebAccessLog.findAll({
-          where: {
-            employeeId,
-            action: 'blocked',
-            timestamp: { [Op.gte]: new Date(today + 'T00:00:00') }
-          },
-          attributes: ['url'],
-          raw: true
-        });
-        const urls = [...new Set(blockedLogs.map(l => l.url))].join(', ');
+      let threshold = 5;
+      let isWarned = 0;
+      let isLocked = 0;
 
-        await SecurityViolation.create({
-          employeeId,
-          date: today,
-          blockedCount,
-          blockedUrls: urls,
-          status: 'Pending'
+      try {
+        await redisClient.set(redisKey, String(blockedCount), { EX: 86400 });
+        const cachedThreshold = await redisClient.get('setting:BLOCKED_URL_THRESHOLD');
+        if (cachedThreshold) {
+          threshold = parseInt(cachedThreshold, 10) || 5;
+        } else {
+          const setting = await Setting.findByPk('BLOCKED_URL_THRESHOLD');
+          if (setting) {
+            threshold = parseInt(setting.value, 10) || 5;
+            await redisClient.set('setting:BLOCKED_URL_THRESHOLD', setting.value, { EX: 3600 });
+          }
+        }
+        isWarned = await redisClient.exists(warnedKey);
+        isLocked = await redisClient.exists(lockedKey);
+      } catch {
+        const setting = await Setting.findByPk('BLOCKED_URL_THRESHOLD').catch(() => null);
+        if (setting) threshold = parseInt(setting.value, 10) || 5;
+        if (blockedCount > threshold) isWarned = 1;
+      }
+
+      const isIncognitoAttempt = String(url || '').toLowerCase().includes('incognito');
+      const shouldCreateViolation = Boolean(isWarned) || blockedCount > threshold || (isIncognitoAttempt && blockedCount >= 3);
+
+      if (isLocked) {
+        if (io) io.to(String(employeeId)).emit('admin_force_logout');
+      } else if (shouldCreateViolation) {
+        try {
+          await redisClient.set(lockedKey, '1', { EX: 86400 });
+        } catch {}
+
+        // Upsert bản ghi SecurityViolation trong ngày để hiển thị trên tab Giải trình Vi phạm
+        let violation = await SecurityViolation.findOne({
+          where: { employeeId, date: today, status: { [Op.in]: ['Pending', 'Submitted'] } }
         });
-        
-        // Force-logout nhân viên (cả web + extension)
-        io.to(employeeId).emit('admin_force_logout');
-        
-        // Thông báo Admin
-        io.to('admin_room').emit('security_alert_auto_logout', {
-          employee: employee ? employee.toJSON() : null,
-          blockedCount,
-          url,
-          timestamp: new Date()
-        });
-        
-        console.log(`[Security] 🔒 Auto-logout ${employee?.fullName} — ${blockedCount} blocked URLs`);
-        
+        if (violation) {
+          await violation.update({ blockedCount, blockedUrls: urls });
+        } else {
+          violation = await SecurityViolation.create({
+            employeeId,
+            date: today,
+            blockedCount,
+            blockedUrls: urls,
+            status: 'Pending'
+          });
+        }
+
+        if (io) {
+          io.to(String(employeeId)).emit('admin_force_logout');
+          io.to('admin_room').emit('security_alert_auto_logout', {
+            violationId: violation.id,
+            employee: empJson,
+            blockedCount,
+            url,
+            timestamp: new Date()
+          });
+        }
+
+        console.log(`[Security] 🔒 Auto-violation created for ${employee?.fullName} — ${blockedCount} blocked URLs`);
       } else if (blockedCount >= threshold) {
-        // VƯỢT NGƯỠNG LẦN ĐẦU → CẢNH BÁO
-        await redisClient.set(warnedKey, '1', { EX: 86400 });
-        
-        // Cảnh báo nhân viên
-        io.to(employeeId).emit('security_warning', {
-          title: '⚠️ CẢNH BÁO TRUY CẬP BẤT THƯỜNG',
-          message: `Bạn đã truy cập ${blockedCount} URL bị cấm hôm nay. LẦN TIẾP THEO sẽ bị TỰ ĐỘNG ĐĂNG XUẤT!`,
-          timestamp: new Date()
-        });
-        
-        // Đẩy AI phân tích vào Bull Queue (async, không block response)
+        try {
+          await redisClient.set(warnedKey, '1', { EX: 86400 });
+        } catch {}
+
+        if (io) {
+          io.to(String(employeeId)).emit('security_warning', {
+            title: '⚠️ CẢNH BÁO TRUY CẬP BẤT THƯỜNG',
+            message: `Bạn đã truy cập ${blockedCount} URL bị cấm hôm nay. LẦN TIẾP THEO sẽ bị KHÓA & BẮT BUỘC GIẢI TRÌNH!`,
+            timestamp: new Date()
+          });
+          io.to('admin_room').emit('security_anomaly_alert', {
+            employee: empJson,
+            blockedCount,
+            url,
+            timestamp: new Date()
+          });
+        }
+
         aiQueue.add({
           source: 'anomaly_detection',
           employeeId,
           employeeName: employee?.fullName,
           date: today,
           blockedCount
-        }, { 
-          priority: 1,        // Ưu tiên cao
-          removeOnComplete: true 
-        });
-        
-        // Thông báo Admin ngay (không chờ AI)
-        io.to('admin_room').emit('security_anomaly_alert', {
-          employee: employee ? employee.toJSON() : null,
-          blockedCount,
-          url,
-          timestamp: new Date()
-        });
-        
+        }, { priority: 1, removeOnComplete: true }).catch(() => {});
+
         console.log(`[Security] ⚠️ Anomaly alert: ${employee?.fullName} — ${blockedCount} blocked URLs`);
       }
     }
@@ -343,6 +366,7 @@ exports.getExtensionStatus = async (req, res) => {
 
     const OFFLINE_THRESHOLD = 5 * 60 * 1000; // 5 phút
     const now = new Date();
+    const offlineHeartbeatIds = [];
 
     const result = employees.map(emp => {
       const hb = emp.ExtensionHeartbeat;
@@ -354,9 +378,9 @@ exports.getExtensionStatus = async (req, res) => {
         const timeDiff = now - new Date(hb.lastPing);
         extensionStatus = timeDiff > OFFLINE_THRESHOLD ? 'offline' : 'active';
 
-        // Cập nhật status trong DB nếu đã offline
+        // Gom ID các heartbeat đã offline để bulk update 1 lần
         if (extensionStatus === 'offline' && hb.status !== 'inactive') {
-          hb.update({ status: 'inactive' });
+          offlineHeartbeatIds.push(hb.id);
         }
       }
 
@@ -373,6 +397,13 @@ exports.getExtensionStatus = async (req, res) => {
         isRequired: emp.extensionRequirement ? emp.extensionRequirement.isRequired : true
       };
     });
+
+    if (offlineHeartbeatIds.length > 0) {
+      await ExtensionHeartbeat.update(
+        { status: 'inactive' },
+        { where: { id: { [Op.in]: offlineHeartbeatIds } } }
+      );
+    }
 
     // Sắp xếp: offline trước, rồi not_installed, cuối cùng active
     const order = { offline: 0, not_installed: 1, active: 2 };
@@ -432,16 +463,34 @@ exports.getAnomalyStatus = async (req, res) => {
       attributes: ['id', 'fullName', 'email']
     });
     
+    // Toi uu Redis: Goi song song thay vi tuan tu N*3 lan trong vong lap
     const result = [];
-    for (const emp of employees) {
-      const blockedCount = parseInt(await redisClient.get(`blocked:${emp.id}:${today}`) || '0');
-      if (blockedCount > 0) {
-        const isWarned = await redisClient.exists(`warned:${emp.id}:${today}`);
-        const isLocked = await redisClient.exists(`locked:${emp.id}:${today}`);
-        result.push({
-          employee: emp.toJSON(),
-          blockedCount,
-          status: isLocked ? 'locked' : isWarned ? 'warned' : 'monitoring'
+    if (employees.length > 0) {
+      const counts = await Promise.all(
+        employees.map(emp => redisClient.get(`blocked:${emp.id}:${today}`))
+      );
+      const flagged = [];
+      employees.forEach((emp, idx) => {
+        const blockedCount = parseInt(counts[idx] || '0', 10);
+        if (blockedCount > 0) {
+          flagged.push({ emp, blockedCount });
+        }
+      });
+
+      if (flagged.length > 0) {
+        const states = await Promise.all(
+          flagged.map(({ emp }) => Promise.all([
+            redisClient.exists(`warned:${emp.id}:${today}`),
+            redisClient.exists(`locked:${emp.id}:${today}`)
+          ]))
+        );
+        flagged.forEach(({ emp, blockedCount }, idx) => {
+          const [isWarned, isLocked] = states[idx];
+          result.push({
+            employee: emp.toJSON(),
+            blockedCount,
+            status: isLocked ? 'locked' : isWarned ? 'warned' : 'monitoring'
+          });
         });
       }
     }
@@ -484,15 +533,83 @@ exports.checkLocked = async (req, res) => {
 
 // === BẮT BUỘC GIẢI TRÌNH BẢO MẬT ===
 
-// Ham nay dung de lay thong tin ban ghi vi pham bao mat dang cho nhan vien nop giai trinh
+// Ham nay dung de lay thong tin ban ghi vi pham bao mat dang cho nhan vien nop giai trinh (chi khoa man hinh voi vi pham trong ngay hom nay hoac vi pham do Admin yeu cau truc tiep)
 exports.getPendingViolation = async (req, res) => {
   try {
     const employeeId = req.user.id;
+    const today = getVietnamDate();
     const violation = await SecurityViolation.findOne({
-      where: { employeeId, status: { [Op.in]: ['Pending', 'Submitted'] } },
+      where: {
+        employeeId,
+        status: { [Op.in]: ['Pending', 'Submitted'] },
+        [Op.or]: [
+          { date: today },
+          { adminNote: 'MANUAL_REQUEST' }
+        ]
+      },
       order: [['createdAt', 'DESC']]
     });
     res.json({ violation });
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server', error: error.message });
+  }
+};
+
+// Admin chủ động yêu cầu nhân viên giải trình từ một dòng Nhật ký truy cập bị chặn
+exports.requestViolationExplanation = async (req, res) => {
+  try {
+    const { employeeId, url, timestamp } = req.body;
+    if (!employeeId) {
+      return res.status(400).json({ message: 'Thiếu employeeId của nhân viên vi phạm' });
+    }
+
+    const logDate = timestamp ? getVietnamDate(new Date(timestamp)) : getVietnamDate();
+    const dayStart = new Date(`${logDate}T00:00:00+07:00`);
+    const dayEnd = new Date(`${logDate}T23:59:59.999+07:00`);
+
+    const blockedLogs = await WebAccessLog.findAll({
+      where: {
+        employeeId,
+        action: 'blocked',
+        timestamp: { [Op.between]: [dayStart, dayEnd] }
+      },
+      attributes: ['url'],
+      raw: true
+    });
+
+    const blockedCount = Math.max(1, blockedLogs.length);
+    const urls = blockedLogs.length > 0
+      ? [...new Set(blockedLogs.map(l => l.url))].join(', ')
+      : (url || 'URL bị chặn');
+
+    let violation = await SecurityViolation.findOne({
+      where: { employeeId, date: logDate, status: { [Op.in]: ['Pending', 'Submitted'] } }
+    });
+
+    if (violation) {
+      await violation.update({ blockedCount, blockedUrls: urls, adminNote: 'MANUAL_REQUEST' });
+    } else {
+      violation = await SecurityViolation.create({
+        employeeId,
+        date: logDate,
+        blockedCount,
+        blockedUrls: urls,
+        status: 'Pending',
+        adminNote: 'MANUAL_REQUEST'
+      });
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(String(employeeId)).emit('security_warning', {
+        title: 'YÊU CẦU GIẢI TRÌNH VI PHẠM BẢO MẬT',
+        message: 'Quản trị viên đã yêu cầu bạn nộp bản giải trình về hành vi truy cập trang web bị cấm.',
+        timestamp: new Date()
+      });
+      io.to('admin_room').emit('new_violation_submitted', { violationId: violation.id });
+    }
+
+    res.status(201).json({ message: 'Đã tạo yêu cầu giải trình vi phạm cho nhân viên', violation });
   } catch (error) {
     res.status(500).json({ message: 'Lỗi server', error: error.message });
   }
@@ -531,8 +648,8 @@ exports.getViolations = async (req, res) => {
   try {
     const { isPaginated, page, limit, offset } = getPagination(req, 10, 100);
     const queryOptions = {
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'email'] }],
-      order: [['createdAt', 'DESC']]
+      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'email', 'username', 'department', 'code'] }],
+      order: [['date', 'DESC'], ['createdAt', 'DESC']]
     };
 
     if (isPaginated) {
@@ -561,9 +678,13 @@ exports.reviewViolation = async (req, res) => {
     await violation.update({ status, adminNote });
     
     if (status === 'Resolved') {
-      // Bỏ block cho user trong ngày
+      // Mở khóa hoàn toàn (xóa cả locked + warned + bộ đếm blocked) để nhân viên không bị auto-logout lặp lại ngay sau khi được duyệt
       const today = getVietnamDate();
-      await redisClient.del(`locked:${violation.employeeId}:${today}`);
+      try {
+        await redisClient.del(`locked:${violation.employeeId}:${today}`);
+        await redisClient.del(`warned:${violation.employeeId}:${today}`);
+        await redisClient.del(`blocked:${violation.employeeId}:${today}`);
+      } catch {}
     }
     
     const io = req.app.get('io');

@@ -36,17 +36,13 @@ export function AdvanceRequest() {
     try {
       setLoading(true);
       const res = await api.get(isAdminOrHR ? '/advance-requests' : '/advance-requests/me');
-      setRequests(res.data);
+      setRequests(Array.isArray(res.data) ? res.data : res.data?.data || []);
     } catch (e) {
       toast.error('Lỗi', 'Không thể tải danh sách yêu cầu');
     } finally {
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    fetchRequests();
-  }, []);
 
   useEffect(() => {
     fetchRequests();
@@ -66,16 +62,20 @@ export function AdvanceRequest() {
   const handleSimulateSepay = async () => {
     if (!simulateRequest) return;
     try {
-      await api.post('/sepay/webhook', {
+      const res = await api.post('/sepay/webhook', {
         isSimulation: true,
         transferType: 'out',
         transferAmount: simulateRequest.amount,
         content: `TU${simulateRequest.id}`
       });
+      if (res.data?.success === false) {
+        toast.warning('Không thể giải ngân', res.data.message || 'Đơn chưa đủ điều kiện');
+        return;
+      }
       toast.success('Thành công', 'Đã mô phỏng chuyển khoản thành công. Đơn đã chuyển sang trạng thái Đã giải ngân.');
       setSimulateModalOpen(false);
       fetchRequests();
-    } catch (e) {
+    } catch {
       toast.error('Lỗi', 'Không thể mô phỏng chuyển khoản');
     }
   };
@@ -85,8 +85,8 @@ export function AdvanceRequest() {
       await api.put(`/advance-requests/${id}/status`, { status });
       toast.success('Thành công', `Đã ${status === 'Approved' ? 'duyệt' : 'từ chối'} yêu cầu`);
       fetchRequests();
-    } catch (e) {
-      toast.error('Lỗi', 'Không thể cập nhật trạng thái');
+    } catch (e: any) {
+      toast.error('Lỗi', e?.response?.data?.message || 'Không thể cập nhật trạng thái');
     }
   };
 
@@ -108,8 +108,8 @@ export function AdvanceRequest() {
       setAmount('');
       setReason('');
       fetchRequests();
-    } catch (e) {
-      toast.error('Lỗi', 'Không thể tạo yêu cầu');
+    } catch (e: any) {
+      toast.error('Lỗi', e?.response?.data?.message || 'Không thể tạo yêu cầu');
     }
   };
 
@@ -166,7 +166,7 @@ export function AdvanceRequest() {
   ];
 
   const filteredRequests = filterDate 
-    ? requests.filter(r => new Date(r.createdAt).toISOString().split('T')[0] === filterDate)
+    ? requests.filter(r => new Date(r.createdAt).toLocaleDateString('en-CA') === filterDate)
     : requests;
 
   return (
@@ -186,9 +186,7 @@ export function AdvanceRequest() {
           {filterDate && (
             <Button variant="ghost" size="sm" onClick={() => setFilterDate('')}>Xóa lọc</Button>
           )}
-          {!isAdminOrHR && (
-            <Button variant="primary" onClick={() => setModalOpen(true)}>+ Tạo yêu cầu</Button>
-          )}
+          <Button variant="primary" onClick={() => setModalOpen(true)}>+ Tạo yêu cầu</Button>
         </div>
       </div>
 
@@ -205,11 +203,18 @@ export function AdvanceRequest() {
       </Card>
 
       {modalOpen && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md overflow-hidden">
-            <div className="p-4 border-b border-border flex justify-between items-center bg-surface-alt">
-              <h2 className="text-lg font-bold">Yêu cầu ứng lương</h2>
-              <button onClick={() => setModalOpen(false)} className="text-text-muted hover:text-text-primary">&times;</button>
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-surface rounded-xl shadow-2xl border border-border w-full max-w-md overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-border flex justify-between items-center bg-surface-alt">
+              <h2 className="text-lg font-bold text-text-primary">Yêu cầu ứng lương</h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-surface transition-colors"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={handleSubmit} className="p-4 space-y-4">
               <div>
@@ -223,7 +228,7 @@ export function AdvanceRequest() {
                   required 
                   value={formatNumberInput(amount)} 
                   onChange={e => setAmount(parseCurrency(e.target.value).toString())}
-                  className="w-full rounded-md border border-border p-2 text-sm focus:ring-2 focus:ring-brand-500/30"
+                  className="w-full rounded-md border border-border bg-surface text-text-primary p-2 text-sm focus:ring-2 focus:ring-brand-500/30"
                   placeholder="Ví dụ: 2,000,000"
                 />
               </div>
@@ -232,7 +237,7 @@ export function AdvanceRequest() {
                 <textarea 
                   value={reason} 
                   onChange={e => setReason(e.target.value)}
-                  className="w-full rounded-md border border-border p-2 text-sm focus:ring-2 focus:ring-brand-500/30 min-h-[80px]"
+                  className="w-full rounded-md border border-border bg-surface text-text-primary p-2 text-sm focus:ring-2 focus:ring-brand-500/30 min-h-[80px]"
                   placeholder="Lý do ứng lương..."
                 />
               </div>
@@ -250,12 +255,20 @@ export function AdvanceRequest() {
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 animate-fade-in p-4 backdrop-blur-sm">
           <div className="bg-white w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col border border-gray-200">
             {/* SePay Header */}
-            <div className="bg-[#0052CC] p-4 flex justify-between items-center text-white">
-              <div className="font-bold text-lg flex items-center gap-2">
+            <div className="bg-[#0052CC] px-4 py-3.5 flex justify-between items-center text-white">
+              <div className="font-bold text-base flex items-center gap-2">
                 <span className="w-5 h-5 flex items-center justify-center border-2 border-white rounded-full font-bold text-xs">$</span>
                 <span>Cổng Thanh Toán SePay</span>
+                <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
               </div>
-              <div className="text-xs bg-white/20 px-2 py-1 rounded">Sandbox</div>
+              <button
+                type="button"
+                onClick={() => setSimulateModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 text-white transition-colors"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             
             <div className="p-5 flex flex-col items-center">
@@ -263,19 +276,19 @@ export function AdvanceRequest() {
               <div className="text-3xl font-extrabold text-[#0052CC] mb-4">{formatCurrency(simulateRequest.amount)}</div>
               
               {(() => {
-                const bName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
-                const bAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
-                
-                if (!bName || !bAcc) {
-                  return (
-                    <div className="w-full bg-red-50 p-4 border border-red-200 rounded-lg text-center mb-4 text-red-600 text-sm">
-                      Nhân viên chưa khai báo tài khoản ngân hàng. Vui lòng cập nhật hồ sơ!
-                    </div>
-                  );
-                }
+                const rawName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
+                const rawAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
+                const isDemoBank = !rawName || !rawAcc;
+                const bName = rawName || 'MBBank';
+                const bAcc = rawAcc || '0000123456789';
 
                 return (
                   <>
+                    {isDemoBank && (
+                      <div className="w-full bg-amber-50 px-3 py-2 border border-amber-200 rounded-lg text-center mb-3 text-amber-800 text-xs">
+                        Nhân viên chưa khai báo STK — dùng <strong>STK Demo Sandbox ({bName})</strong> để hiển thị VietQR mẫu.
+                      </div>
+                    )}
                     <div className="w-full bg-gray-50 p-3 rounded-lg border border-gray-200 shadow-sm mb-4">
                       <div className="flex justify-between items-center mb-2">
                         <span className="text-gray-500 text-xs uppercase tracking-wider">Người nhận:</span>

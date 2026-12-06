@@ -43,11 +43,15 @@ export default function EventCalendar() {
 
   const fetchEvents = async () => {
     try {
-      const isAdminOrHR = user?.role?.toLowerCase() === 'admin' || user?.role?.toLowerCase() === 'hr_manager' || user?.roles?.some((r: any) => r.name === 'admin');
+      const allEventRoles = [
+        (user?.role || '').toLowerCase().replace(/\s+/g, '_'),
+        ...(user?.roles || []).map((r: any) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'))
+      ];
+      const canViewAllAdvances = allEventRoles.some(r => ['admin', 'accountant'].includes(r));
       
       const [eventsRes, advanceRes, policyRes] = await Promise.all([
         api.get('/events'),
-        api.get(isAdminOrHR ? '/advance-requests' : '/advance-requests/me').catch(() => ({ data: [] })),
+        api.get(canViewAllAdvances ? '/advance-requests' : '/advance-requests/me').catch(() => ({ data: [] })),
         api.get('/policies').catch(() => ({ data: [] }))
       ]);
 
@@ -635,7 +639,7 @@ export default function EventCalendar() {
                 Chi tiết Sự kiện
               </h2>
               <div className="flex items-center gap-2">
-                {selectedEvent.status === 'PENDING' && (selectedEvent.creator?.id === user?.id || user?.role === 'admin' || user?.role === 'hr_manager' || (user?.roles || []).some((r: any) => r.name === 'admin' || r.name === 'hr_manager')) && selectedEvent.type !== 'ADVANCE_SALARY' && (
+                {selectedEvent.status === 'PENDING' && (selectedEvent.creator?.id === user?.id || user?.role === 'admin' || user?.role === 'hr_manager' || (user?.roles || []).some((r: any) => ['admin', 'hr_manager'].includes(typeof r === 'string' ? r : r.name))) && selectedEvent.type !== 'ADVANCE_SALARY' && selectedEvent.type !== 'POLICY_DOCUMENT' && (
                   <>
                     <button 
                       onClick={() => {
@@ -679,8 +683,8 @@ export default function EventCalendar() {
               <div>
                 <h3 className="text-xl font-bold text-gray-900 mb-2">{selectedEvent.title}</h3>
                 <div className="flex items-center gap-2 text-sm">
-                  <span className={`px-2.5 py-1 rounded-full font-medium ${selectedEvent.type === 'MEETING' ? 'bg-orange-100 text-orange-700' : selectedEvent.type === 'ADVANCE_SALARY' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>
-                    {selectedEvent.type === 'MEETING' ? 'Cuộc họp' : selectedEvent.type === 'ADVANCE_SALARY' ? 'Yêu cầu ứng lương' : 'Email tác vụ'}
+                  <span className={`px-2.5 py-1 rounded-full font-medium ${selectedEvent.type === 'MEETING' ? 'bg-orange-100 text-orange-700' : selectedEvent.type === 'ADVANCE_SALARY' ? 'bg-emerald-100 text-emerald-700' : selectedEvent.type === 'POLICY_DOCUMENT' ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'}`}>
+                    {selectedEvent.type === 'MEETING' ? 'Cuộc họp' : selectedEvent.type === 'ADVANCE_SALARY' ? 'Yêu cầu ứng lương' : selectedEvent.type === 'POLICY_DOCUMENT' ? 'Chính sách / Văn bản' : 'Email tác vụ'}
                   </span>
                   <span className={`px-2.5 py-1 rounded-full font-medium ${selectedEvent.status === 'PENDING' || selectedEvent.status === 'Pending' ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>
                     {selectedEvent.status}

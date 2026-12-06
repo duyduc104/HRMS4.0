@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams, useLocation } from 'react-router-dom';
-import { Calendar as CalendarIcon, FileText, Check, X, Clock, AlertTriangle, ArrowLeft, Trash2 } from 'lucide-react';
+import { Calendar as CalendarIcon, FileText, Check, X, Clock, ArrowLeft, Trash2, Lock, Eye } from 'lucide-react';
 import { Card, CardBody, CardHeader, CardTitle, CardFooter } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
 import { Badge } from '../../components/ui/Badge/Badge';
@@ -26,46 +27,59 @@ export function Leave() {
   const isAdmin = allUserRoles.includes('admin');
   const isHR = allUserRoles.includes('hr_manager');
   const isDeptManager = allUserRoles.includes('department_manager');
-  const isAdminOrHR = isAdmin || isHR || isDeptManager;
+  const isTeamLead = allUserRoles.includes('team_lead');
+  const isAdminOrHR = isAdmin || isHR || isDeptManager || isTeamLead;
 
   // API states
   const [myLeaves, setMyLeaves] = useState<any[]>([]);
   const [pendingLeaves, setPendingLeaves] = useState<any[]>([]);
   const [myExplanations, setMyExplanations] = useState<any[]>([]);
   const [pendingExplanations, setPendingExplanations] = useState<any[]>([]);
+  const [approvalFilter, setApprovalFilter] = useState<'all' | 'actionable'>('all');
+  const [explanationApproveModal, setExplanationApproveModal] = useState<any>(null);
+  const [checkInTime, setCheckInTime] = useState('');
+  const [checkOutTime, setCheckOutTime] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
 
   // Forms
   const [leaveForm, setLeaveForm] = useState({ leaveType: 'Annual', startDate: '', endDate: '', reason: '' });
-  const [explanationForm, setExplanationForm] = useState({ date: new Date().toISOString().split('T')[0], type: 'Late', reason: '' });
+  const [explanationForm, setExplanationForm] = useState({ date: new Date().toLocaleDateString('en-CA'), type: 'Late', reason: '' });
 
-  // Dynamic balance calculation based on myLeaves
+  // Dynamic balance calculation based on myLeaves (exclude weekends for Annual leave)
   const getUsedDays = (type: string) => {
+    const currentYear = new Date().getFullYear();
     return myLeaves
-      .filter((l: any) => l.leaveType === type && (l.status === 'Approved' || l.status === 'Pending' || l.status === 'Pending_HR' || l.status === 'Pending_Admin'))
+      .filter((l: any) => l.leaveType === type && ['Approved', 'Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(l.status))
       .reduce((total, l) => {
         const start = new Date(l.startDate);
         const end = new Date(l.endDate);
-        const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-        const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-        const diffDays = Math.round((endDay.getTime() - startDay.getTime()) / (1000 * 60 * 60 * 24));
-        
-        let days = 1;
-        if (diffDays === 0) {
+        const yearStart = new Date(currentYear, 0, 1);
+        const yearEnd = new Date(currentYear, 11, 31, 23, 59, 59);
+        const clippedStart = new Date(Math.max(start.getTime(), yearStart.getTime()));
+        const clippedEnd = new Date(Math.min(end.getTime(), yearEnd.getTime()));
+        const startDay = new Date(clippedStart.getFullYear(), clippedStart.getMonth(), clippedStart.getDate());
+        const endDay = new Date(clippedEnd.getFullYear(), clippedEnd.getMonth(), clippedEnd.getDate());
+        if (endDay < startDay) return total;
+
+        if (startDay.getTime() === endDay.getTime()) {
+          if (startDay.getDay() === 0 || startDay.getDay() === 6) return total;
           const hours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-          days = hours <= 4.5 ? 0.5 : 1;
-        } else {
-          days = diffDays + 1;
+          return total + (hours <= 4.5 ? 0.5 : 1);
         }
-        return total + days;
+
+        let workDays = 0;
+        for (let d = new Date(startDay); d <= endDay; d.setDate(d.getDate() + 1)) {
+          if (d.getDay() !== 0 && d.getDay() !== 6) workDays++;
+        }
+        return total + workDays;
       }, 0);
   };
 
-  const totalUsed = getUsedDays('Annual') + getUsedDays('Sick') + getUsedDays('Personal') + getUsedDays('Unpaid');
+  const totalUsed = getUsedDays('Annual');
 
   const leaveBalances = [
-    { type: 'Tổng ngày nghỉ phép (Năm)', total: 12, used: totalUsed, left: 12 - totalUsed, color: 'bg-brand-50 text-brand-600' }
+    { type: 'Quỹ phép năm hưởng lương (12 ngày/năm)', total: 12, used: totalUsed, left: Math.max(0, 12 - totalUsed), color: 'bg-brand-50 text-brand-600' }
   ];
 
   const fetchMyData = useCallback(async () => {
@@ -105,8 +119,10 @@ export function Leave() {
     };
 
     window.addEventListener('hrms_leave_updated', handleUpdate);
+    window.addEventListener('hrms_explanation_updated', handleUpdate);
     return () => {
       window.removeEventListener('hrms_leave_updated', handleUpdate);
+      window.removeEventListener('hrms_explanation_updated', handleUpdate);
     };
   }, [isAdminOrHR, fetchMyData, fetchPendingData]);
 
@@ -126,6 +142,14 @@ export function Leave() {
           reason: data.reason || ''
         });
         window.history.replaceState({}, document.title);
+      } else if (data.intent === 'explanation_request') {
+        setIsRequestingExplanation(true);
+        setExplanationForm({
+          date: data.date || new Date().toLocaleDateString('en-CA'),
+          type: data.type || 'Late',
+          reason: data.reason || ''
+        });
+        window.history.replaceState({}, document.title);
       }
     }
   }, [location.state]);
@@ -142,8 +166,8 @@ export function Leave() {
       setLeaveForm({ leaveType: 'Annual', startDate: '', endDate: '', reason: '' });
       fetchMyData();
       if (isAdminOrHR) fetchPendingData();
-    } catch {
-      toast.error('Gửi đơn thất bại');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Gửi đơn thất bại');
     } finally {
       setIsLoading(false);
     }
@@ -158,7 +182,7 @@ export function Leave() {
       await leaveServices.createExplanation(explanationForm);
       toast.success('Gửi giải trình thành công, đang chờ các cấp duyệt');
       setIsRequestingExplanation(false);
-      setExplanationForm({ date: new Date().toISOString().split('T')[0], type: 'Late', reason: '' });
+      setExplanationForm({ date: new Date().toLocaleDateString('en-CA'), type: 'Late', reason: '' });
       fetchMyData();
       if (isAdminOrHR) fetchPendingData();
     } catch (err: any) {
@@ -183,7 +207,7 @@ export function Leave() {
     const reason = window.prompt('Nhập lý do từ chối đơn nghỉ phép (tùy chọn):');
     if (reason === null) return;
     try {
-      await leaveServices.rejectLeave(id);
+      await leaveServices.rejectLeave(id, reason);
       toast.error('Đã từ chối đơn nghỉ phép');
       fetchPendingData();
       fetchMyData();
@@ -192,10 +216,29 @@ export function Leave() {
     }
   };
 
-  const handleApproveExplanation = async (id: number) => {
+  const toLocalDateTimeInput = (val?: string | null) => {
+    if (!val) return '';
+    const d = new Date(val);
+    if (isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const openApproveExplanationModal = (item: any) => {
+    setExplanationApproveModal(item);
+    setCheckInTime(toLocalDateTimeInput(item.proposedCheckIn));
+    setCheckOutTime(toLocalDateTimeInput(item.proposedCheckOut));
+  };
+
+  const handleConfirmApproveExplanation = async () => {
+    if (!explanationApproveModal) return;
     try {
-      const res = await leaveServices.approveExplanation(id);
+      const res = await leaveServices.approveExplanation(explanationApproveModal.id, {
+        checkInTime: checkInTime || undefined,
+        checkOutTime: checkOutTime || undefined
+      });
       toast.success(res?.message || 'Đã duyệt giải trình chấm công');
+      setExplanationApproveModal(null);
       fetchPendingData();
       fetchMyData();
     } catch (err: any) {
@@ -207,13 +250,44 @@ export function Leave() {
     const reason = window.prompt('Nhập lý do từ chối giải trình (tùy chọn):');
     if (reason === null) return;
     try {
-      await leaveServices.rejectExplanation(id);
+      await leaveServices.rejectExplanation(id, reason);
       toast.error('Đã từ chối giải trình');
       fetchPendingData();
       fetchMyData();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Lỗi khi từ chối giải trình');
     }
+  };
+
+  // Kiểm tra người dùng hiện tại có đúng cấp duyệt hiện tại của đơn hay không
+  const canActOnItem = useCallback((item: any) => {
+    if (typeof item?.canCurrentUserAct === 'boolean') {
+      return item.canCurrentUserAct;
+    }
+    if (!user || String(item?.employeeId) === String(user.id)) return false;
+    const empDept = (item?.employee?.department || '').trim();
+    const myDept = (user?.department || '').trim();
+    if (item?.status === 'Pending') {
+      return isTeamLead && Boolean(myDept) && empDept === myDept;
+    }
+    if (item?.status === 'Pending_Manager' || item?.status === 'Pending_HR') {
+      return isDeptManager && Boolean(myDept) && empDept === myDept;
+    }
+    if (item?.status === 'Pending_Admin') {
+      return isAdmin;
+    }
+    return false;
+  }, [user, isTeamLead, isDeptManager, isAdmin]);
+
+  const getWaitingLabel = (item: any) => {
+    if (item?.waitingForLabel) return item.waitingForLabel;
+    if (item?.status === 'Approved') return 'Đã duyệt hoàn tất';
+    if (item?.status === 'Rejected') return 'Đã từ chối';
+    if (String(item?.employeeId) === String(user?.id)) return 'Đơn của bạn (Chờ cấp trên duyệt)';
+    if (item?.status === 'Pending') return `Chờ Trưởng nhóm ${item?.employee?.department ? `(${item.employee.department}) ` : ''}duyệt (Cấp 1)`;
+    if (item?.status === 'Pending_Manager' || item?.status === 'Pending_HR') return `Chờ Trưởng phòng ${item?.employee?.department ? `(${item.employee.department}) ` : ''}duyệt (Cấp 2)`;
+    if (item?.status === 'Pending_Admin') return 'Chờ Ban Giám Đốc duyệt';
+    return 'Chỉ xem theo dõi';
   };
 
   const handleCancelLeave = async (id: number) => {
@@ -227,15 +301,16 @@ export function Leave() {
     }
   };
 
-  // Badge trạng thái theo từng cấp duyệt
+  // Badge trạng thái theo quy trình: Trưởng nhóm (Cấp 1) -> Trưởng phòng (Cấp 2 - Hoàn tất) | BGĐ chỉ xem
   const statusBadge = (status: string) => {
     switch (status) {
       case 'Pending':
-        return <Badge variant="warning">Chờ Trưởng phòng</Badge>;
+        return <Badge variant="warning">Chờ Trưởng nhóm (Cấp 1)</Badge>;
+      case 'Pending_Manager':
       case 'Pending_HR':
-        return <Badge variant="info">Chờ Nhân sự (Cấp 2)</Badge>;
+        return <Badge variant="info">Chờ Trưởng phòng (Cấp 2)</Badge>;
       case 'Pending_Admin':
-        return <Badge variant="pending">Chờ Giám đốc (Cấp 3)</Badge>;
+        return <Badge variant="pending">Chờ BGĐ duyệt</Badge>;
       case 'Approved':
         return <Badge variant="active">Đã duyệt hoàn tất</Badge>;
       case 'Rejected':
@@ -246,46 +321,69 @@ export function Leave() {
   };
 
   const renderApprovalProgress = (item: any) => {
+    const inProgress = ['Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(item.status);
     return (
       <div className="text-xs space-y-0.5">
         <div className="flex items-center gap-1">
-          <span className="text-text-muted">Cấp TP:</span>
-          {item.managerApprover ? (
-            <span className="text-green-600 font-medium">✓ {item.managerApprover.fullName}</span>
+          <span className="text-text-muted">Cấp 1 (Trưởng nhóm):</span>
+          {item.teamLeadApprover ? (
+            <span className="text-green-600 dark:text-green-400 font-medium">✓ {item.teamLeadApprover.fullName}</span>
           ) : item.status === 'Pending' ? (
-            <span className="text-amber-500">Đang chờ</span>
+            <span className="text-amber-500 font-medium">⏳ Đang chờ</span>
           ) : (
-            <span className="text-text-muted">-</span>
+            <span className="text-text-muted">Miễn / Chuyển thẳng</span>
           )}
         </div>
         <div className="flex items-center gap-1">
-          <span className="text-text-muted">Cấp HR:</span>
-          {item.hrApprover ? (
-            <span className="text-green-600 font-medium">✓ {item.hrApprover.fullName}</span>
-          ) : item.status === 'Pending_HR' ? (
-            <span className="text-blue-500">Đang chờ</span>
+          <span className="text-text-muted">Cấp 2 (Trưởng phòng):</span>
+          {item.managerApprover ? (
+            <span className="text-green-600 dark:text-green-400 font-medium">✓ {item.managerApprover.fullName}</span>
+          ) : (item.status === 'Pending_Manager' || item.status === 'Pending_HR') ? (
+            <span className="text-blue-500 font-medium">⏳ Đang chờ chốt</span>
+          ) : item.status === 'Pending' ? (
+            <span className="text-text-muted">Chờ Cấp 1</span>
+          ) : item.status === 'Approved' && item.approver ? (
+            <span className="text-green-600 dark:text-green-400 font-medium">✓ BGĐ duyệt thay ({item.approver.fullName})</span>
           ) : (
-            <span className="text-text-muted">-</span>
+            <span className="text-text-muted">Chờ BGĐ</span>
           )}
         </div>
         <div className="flex items-center gap-1">
-          <span className="text-text-muted">Cấp GĐ:</span>
-          {item.status === 'Approved' ? (
-            <span className="text-green-600 font-medium">✓ {item.approver?.fullName || 'Giám đốc'}</span>
-          ) : item.status === 'Pending_Admin' ? (
-            <span className="text-purple-500">Đang chờ</span>
+          <span className="text-text-muted">BGĐ:</span>
+          {item.status === 'Pending_Admin' ? (
+            <span className="text-purple-500 font-medium">⏳ Đang chờ BGĐ duyệt</span>
           ) : (
-            <span className="text-text-muted">-</span>
+            <span className="text-text-muted">👁️ Xem theo dõi</span>
           )}
         </div>
+        {inProgress && item.nextApproverNames && (
+          <div className="pt-1 mt-1 border-t border-border/60 text-[11px] text-brand-600 dark:text-brand-400 font-medium">
+            👉 Người duyệt tiếp: {item.nextApproverNames}
+          </div>
+        )}
+        {inProgress && item.missingApproverWarning && (
+          <div className="pt-1 mt-1 border-t border-border/60 text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+            ⚠️ {item.missingApproverWarning}
+          </div>
+        )}
       </div>
     );
   };
 
-  const getApprovalButtonText = (status: string) => {
-    if (isAdmin) return 'Phê duyệt cuối (GĐ)';
-    if (isHR) return 'Duyệt (Nhân sự)';
-    if (isDeptManager) return 'Duyệt (Trưởng phòng)';
+  const getApprovalButtonText = (item: any) => {
+    const status = typeof item === 'string' ? item : item?.status;
+    if (typeof item === 'object' && item?.isFallbackAction && isAdmin) {
+      return 'BGĐ duyệt thay (Khuyết TP)';
+    }
+    if (status === 'Pending') {
+      return isDeptManager && !isTeamLead ? 'Duyệt hoàn tất (TP)' : 'Duyệt Cấp 1 (Trưởng nhóm)';
+    }
+    if (status === 'Pending_Manager' || status === 'Pending_HR') {
+      return 'Phê duyệt hoàn tất (Trưởng phòng)';
+    }
+    if (status === 'Pending_Admin') {
+      return 'Phê duyệt (BGĐ)';
+    }
     return 'Duyệt';
   };
 
@@ -306,18 +404,25 @@ export function Leave() {
   const myLeaveColumns: ColumnDef<any>[] = [
     { accessor: 'leaveType', label: 'Loại nghỉ', render: (item) => <span className="font-medium">{typeLabel(item.leaveType)}</span> },
     { accessor: 'dates', label: 'Thời gian', render: (item) => <span className="text-[13px]">{formatDateTime(item.startDate)}<br/>đến {formatDateTime(item.endDate)}</span> },
-    { accessor: 'reason', label: 'Lý do' },
+    { accessor: 'reason', label: 'Lý do', render: (item) => (
+      <div>
+        <span>{item.reason}</span>
+        {item.status === 'Rejected' && item.rejectionReason && (
+          <p className="text-xs text-red-500 mt-1">Lý do từ chối: {item.rejectionReason}</p>
+        )}
+      </div>
+    )},
     { accessor: 'progress', label: 'Tiến trình duyệt', render: (item) => renderApprovalProgress(item) },
     { accessor: 'status', label: 'Trạng thái', render: (item) => statusBadge(item.status) },
     {
       accessor: 'action',
       label: 'Thao tác',
       render: (item) => (
-        (item.status === 'Pending' || item.status === 'Pending_HR') ? (
+        ['Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(item.status) ? (
           <Button 
             size="xs" 
             variant="ghost" 
-            className="text-red-500 hover:text-red-700 hover:bg-red-50"
+            className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30"
             onClick={() => handleCancelLeave(item.id)}
           >
             <Trash2 className="w-3.5 h-3.5 mr-1" /> Hủy
@@ -341,29 +446,42 @@ export function Leave() {
     { accessor: 'leaveType', label: 'Loại nghỉ', render: (item) => <span className="font-medium">{typeLabel(item.leaveType)}</span> },
     { accessor: 'dates', label: 'Thời gian', render: (item) => <span className="text-[13px]">{formatDateTime(item.startDate)}<br/>đến {formatDateTime(item.endDate)}</span> },
     { accessor: 'reason', label: 'Lý do' },
+    { accessor: 'progress', label: 'Tiến trình duyệt', render: (item) => renderApprovalProgress(item) },
     { accessor: 'status', label: 'Cấp hiện tại', render: (item) => statusBadge(item.status) },
     {
       accessor: 'actions', 
-      label: 'Thao tác duyệt',
-      render: (item) => (
+      label: 'Thao tác / Theo dõi',
+      render: (item) => canActOnItem(item) ? (
         <div className="flex gap-2">
           <Button 
             variant="outline" 
             size="sm" 
-            className="text-green-600 hover:bg-green-50" 
+            className="text-green-600 border-green-300 hover:bg-green-50 dark:hover:bg-green-950/30" 
             onClick={() => handleApproveLeave(item.id)}
           >
-            <Check className="w-4 h-4 mr-1" /> {getApprovalButtonText(item.status)}
+            <Check className="w-4 h-4 mr-1" /> {getApprovalButtonText(item)}
           </Button>
           <Button 
             variant="outline" 
             size="sm" 
-            className="text-red-600 hover:bg-red-50" 
+            className="text-red-600 border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30" 
             onClick={() => handleRejectLeave(item.id)}
           >
             <X className="w-4 h-4 mr-1" /> Từ chối
           </Button>
         </div>
+      ) : (
+        <span
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-alt text-text-sec border border-border"
+          title="Quy trình bắt buộc: Trưởng nhóm duyệt Cấp 1 -> Trưởng phòng duyệt Cấp 2 (BGĐ chỉ xem theo dõi, chỉ duyệt thay khi khuyết Trưởng phòng)."
+        >
+          {item.isViewOnlyForBGD || isAdmin || isHR ? (
+            <Eye className="w-3.5 h-3.5 text-brand-500 flex-shrink-0" />
+          ) : (
+            <Lock className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+          )}
+          {getWaitingLabel(item)}
+        </span>
       )
     }
   ];
@@ -371,7 +489,14 @@ export function Leave() {
   const myExplanationColumns: ColumnDef<any>[] = [
     { accessor: 'date', label: 'Ngày vi phạm', render: (item) => <span className="font-medium">{new Date(item.date).toLocaleDateString('vi-VN')}</span> },
     { accessor: 'type', label: 'Loại vi phạm', render: (item) => <span className="font-medium">{typeLabel(item.type)}</span> },
-    { accessor: 'reason', label: 'Lý do giải trình' },
+    { accessor: 'reason', label: 'Lý do giải trình', render: (item) => (
+      <div>
+        <span>{item.reason}</span>
+        {item.status === 'Rejected' && item.rejectionReason && (
+          <p className="text-xs text-red-500 mt-1">Lý do từ chối: {item.rejectionReason}</p>
+        )}
+      </div>
+    )},
     { accessor: 'progress', label: 'Tiến trình duyệt', render: (item) => renderApprovalProgress(item) },
     { accessor: 'status', label: 'Trạng thái', render: (item) => statusBadge(item.status) }
   ];
@@ -389,30 +514,52 @@ export function Leave() {
     },
     { accessor: 'date', label: 'Ngày vi phạm', render: (item) => <span className="font-medium">{new Date(item.date).toLocaleDateString('vi-VN')}</span> },
     { accessor: 'type', label: 'Loại vi phạm', render: (item) => <span className="font-medium">{typeLabel(item.type)}</span> },
-    { accessor: 'reason', label: 'Lý do giải trình' },
+    { accessor: 'reason', label: 'Lý do giải trình', render: (item) => (
+      <div>
+        <span>{item.reason}</span>
+        {(item.proposedCheckIn || item.proposedCheckOut) && (
+          <p className="text-xs text-brand-600 dark:text-brand-400 mt-1 font-mono">
+            Giờ đề xuất: {item.proposedCheckIn ? new Date(item.proposedCheckIn).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '--:--'} - {item.proposedCheckOut ? new Date(item.proposedCheckOut).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '--:--'}
+          </p>
+        )}
+      </div>
+    )},
+    { accessor: 'progress', label: 'Tiến trình duyệt', render: (item) => renderApprovalProgress(item) },
     { accessor: 'status', label: 'Cấp hiện tại', render: (item) => statusBadge(item.status) },
     {
       accessor: 'actions', 
-      label: 'Thao tác duyệt',
-      render: (item) => (
+      label: 'Thao tác / Theo dõi',
+      render: (item) => canActOnItem(item) ? (
         <div className="flex gap-2">
           <Button 
             variant="outline" 
             size="sm" 
-            className="text-green-600 hover:bg-green-50" 
-            onClick={() => handleApproveExplanation(item.id)}
+            className="text-green-600 border-green-300 hover:bg-green-50 dark:hover:bg-green-950/30" 
+            onClick={() => openApproveExplanationModal(item)}
           >
-            <Check className="w-4 h-4 mr-1" /> {getApprovalButtonText(item.status)}
+            <Check className="w-4 h-4 mr-1" /> {getApprovalButtonText(item)}
           </Button>
           <Button 
             variant="outline" 
             size="sm" 
-            className="text-red-600 hover:bg-red-50" 
+            className="text-red-600 border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30" 
             onClick={() => handleRejectExplanation(item.id)}
           >
             <X className="w-4 h-4 mr-1" /> Từ chối
           </Button>
         </div>
+      ) : (
+        <span
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-alt text-text-sec border border-border"
+          title="Quy trình bắt buộc: Trưởng nhóm duyệt Cấp 1 -> Trưởng phòng duyệt Cấp 2 (BGĐ chỉ xem theo dõi, chỉ duyệt thay khi khuyết Trưởng phòng)."
+        >
+          {item.isViewOnlyForBGD || isAdmin || isHR ? (
+            <Eye className="w-3.5 h-3.5 text-brand-500 flex-shrink-0" />
+          ) : (
+            <Lock className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+          )}
+          {getWaitingLabel(item)}
+        </span>
       )
     }
   ];
@@ -552,7 +699,7 @@ export function Leave() {
                 ))}
               </div>
               
-              <h3 className="font-semibold mt-8 mb-4">Lịch sử xin nghỉ (Quy trình duyệt 3 cấp)</h3>
+              <h3 className="font-semibold mt-8 mb-4">Lịch sử xin nghỉ (Trưởng nhóm duyệt → Trưởng phòng duyệt)</h3>
               <Card>
                 <div className="p-0">
                   <Table columns={myLeaveColumns} data={myLeaves} emptyState="Bạn chưa có đơn xin nghỉ nào." pagination pageSize={5} />
@@ -573,7 +720,7 @@ export function Leave() {
               <div className="flex justify-between items-center mb-4">
                 <div>
                   <h3 className="font-semibold text-base">Lịch sử giải trình vi phạm chấm công</h3>
-                  <p className="text-xs text-text-muted">Quy trình duyệt: Trưởng phòng → Nhân sự → Ban Giám Đốc</p>
+                  <p className="text-xs text-text-muted">Quy trình bắt buộc: Trưởng nhóm (Cấp 1) → Trưởng phòng (Cấp 2 - Chốt) • Ban Giám Đốc xem theo dõi</p>
                 </div>
                 <Button variant="primary" onClick={() => setIsRequestingExplanation(true)}>
                   <Clock className="w-4 h-4 mr-2" /> Tạo giải trình mới
@@ -598,27 +745,57 @@ export function Leave() {
   ];
 
   if (isAdminOrHR) {
+    const actionableLeaves = pendingLeaves.filter(canActOnItem);
+    const actionableExplanations = pendingExplanations.filter(canActOnItem);
+    const displayedLeaves = approvalFilter === 'actionable' ? actionableLeaves : pendingLeaves;
+    const displayedExplanations = approvalFilter === 'actionable' ? actionableExplanations : pendingExplanations;
+
+    const renderFilterToggle = (actionableCount: number, totalCount: number) => (
+      <div className="flex items-center gap-1 bg-surface-alt p-1 rounded-lg border border-border text-xs">
+        <button
+          type="button"
+          onClick={() => setApprovalFilter('all')}
+          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${approvalFilter === 'all' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
+        >
+          Tất cả tiến trình ({totalCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setApprovalFilter('actionable')}
+          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${approvalFilter === 'actionable' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
+        >
+          Đến lượt tôi duyệt ({actionableCount})
+        </button>
+      </div>
+    );
+
     tabs.push({
       id: 'approval',
-      label: `Duyệt Đơn Nghỉ (${pendingLeaves.length})`,
+      label: isAdmin && !isDeptManager && !isTeamLead
+        ? `Theo dõi Đơn Nghỉ (${actionableLeaves.length > 0 ? `${actionableLeaves.length} cần xử lý` : pendingLeaves.length})`
+        : `Duyệt Đơn Nghỉ (${actionableLeaves.length})`,
       content: (
         <div className="space-y-6 animate-fade-in">
           <Card>
-            <CardHeader className="flex justify-between items-center">
+            <CardHeader className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
               <div>
-                <CardTitle>Danh sách đơn nghỉ chờ duyệt</CardTitle>
+                <CardTitle>
+                  {isAdmin && !isDeptManager && !isTeamLead ? 'Theo dõi đơn nghỉ toàn công ty (Chế độ BGĐ)' : 'Danh sách đơn nghỉ chờ duyệt'}
+                </CardTitle>
                 <p className="text-xs text-text-muted mt-1">
-                  {isAdmin && '👑 Bạn là Quản trị viên / Ban Giám Đốc: có quyền duyệt hoàn tất ở mọi cấp.'}
-                  {isHR && !isAdmin && '📋 Bạn là HR Manager: duyệt các đơn đã qua Trưởng phòng.'}
-                  {isDeptManager && !isAdmin && !isHR && '🏢 Bạn là Trưởng phòng: duyệt các đơn của nhân viên thuộc phòng ban mình.'}
+                  {isAdmin && '👁️ Bạn là Ban Giám Đốc (Admin): mặc định chỉ xem theo dõi tiến trình. Hệ thống chỉ mở nút duyệt cho BGĐ khi phòng ban khuyết Trưởng phòng hoặc đơn của cấp Quản lý.'}
+                  {isHR && !isAdmin && '📋 Bạn là HR Manager: theo dõi tiến trình nghỉ phép toàn công ty.'}
+                  {isDeptManager && !isAdmin && '🏢 Bạn là Trưởng phòng (Cấp 2): phê duyệt hoàn tất các đơn đã qua Trưởng nhóm (Cấp 1).'}
+                  {isTeamLead && !isDeptManager && !isAdmin && '👥 Bạn là Trưởng nhóm (Cấp 1): xét duyệt bước đầu các đơn của thành viên cùng phòng ban.'}
                 </p>
               </div>
+              {renderFilterToggle(actionableLeaves.length, pendingLeaves.length)}
             </CardHeader>
             <div className="p-0">
               <Table 
                 columns={pendingLeaveColumns} 
-                data={pendingLeaves} 
-                emptyState="Không có đơn xin nghỉ nào đang chờ bạn duyệt." 
+                data={displayedLeaves} 
+                emptyState={approvalFilter === 'actionable' ? 'Hiện không có đơn xin nghỉ nào cần bạn duyệt.' : 'Không có đơn xin nghỉ nào.'} 
                 pagination 
                 pageSize={10} 
               />
@@ -630,23 +807,28 @@ export function Leave() {
 
     tabs.push({
       id: 'explanation-approval',
-      label: `Duyệt Giải Trình (${pendingExplanations.length})`,
+      label: isAdmin && !isDeptManager && !isTeamLead
+        ? `Theo dõi Giải Trình (${actionableExplanations.length > 0 ? `${actionableExplanations.length} cần xử lý` : pendingExplanations.length})`
+        : `Duyệt Giải Trình (${actionableExplanations.length})`,
       content: (
         <div className="space-y-6 animate-fade-in">
           <Card>
-            <CardHeader className="flex justify-between items-center">
+            <CardHeader className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
               <div>
-                <CardTitle>Danh sách giải trình chấm công chờ duyệt</CardTitle>
+                <CardTitle>
+                  {isAdmin && !isDeptManager && !isTeamLead ? 'Theo dõi giải trình & điều chỉnh chấm công (Chế độ BGĐ)' : 'Danh sách giải trình & điều chỉnh chấm công'}
+                </CardTitle>
                 <p className="text-xs text-text-muted mt-1">
-                  Phê duyệt theo cấp bậc Role để cập nhật lại chấm công hợp lệ.
+                  Thứ tự bắt buộc: Trưởng nhóm duyệt (Cấp 1) → Trưởng phòng duyệt hoàn tất (Cấp 2). Ban Giám Đốc chỉ xem theo dõi (chỉ duyệt thay khi phòng ban khuyết Trưởng phòng).
                 </p>
               </div>
+              {renderFilterToggle(actionableExplanations.length, pendingExplanations.length)}
             </CardHeader>
             <div className="p-0">
               <Table 
                 columns={pendingExplanationColumns} 
-                data={pendingExplanations} 
-                emptyState="Không có đơn giải trình nào đang chờ bạn duyệt." 
+                data={displayedExplanations} 
+                emptyState={approvalFilter === 'actionable' ? 'Hiện không có đơn giải trình nào cần bạn duyệt.' : 'Không có đơn giải trình nào.'} 
                 pagination 
                 pageSize={10} 
               />
@@ -661,9 +843,84 @@ export function Leave() {
     <div className="space-y-6">
       <div>
         <h1 className="text-h2 font-bold mb-1">Nghỉ phép & Giải trình chấm công</h1>
-        <p className="text-text-sec">Hệ thống quản lý đơn từ và phê duyệt đa cấp theo Role (Trưởng phòng → Nhân sự → Giám đốc).</p>
+        <p className="text-text-sec">Quy trình duyệt bắt buộc: Trưởng nhóm (Cấp 1) → Trưởng phòng (Cấp 2 - Hoàn tất) • Ban Giám Đốc xem theo dõi (duyệt dự phòng khi khuyết Trưởng phòng).</p>
       </div>
-      <Tabs tabs={tabs} defaultTab={activeTabFromUrl || 'my-leave'} />
+      <Tabs key={activeTabFromUrl || 'my-leave'} tabs={tabs} defaultTab={activeTabFromUrl || 'my-leave'} />
+
+      {explanationApproveModal && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <div className="bg-surface rounded-xl w-full max-w-md shadow-2xl border border-border overflow-hidden">
+            <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+              <h2 className="text-lg font-bold text-text-primary">
+                {getApprovalButtonText(explanationApproveModal)} — Giải trình chấm công
+              </h2>
+              <button
+                type="button"
+                onClick={() => setExplanationApproveModal(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-4 text-sm">
+                <div>
+                  <p className="text-text-sec mb-0.5">Nhân viên</p>
+                  <p className="font-semibold text-text-primary">{explanationApproveModal.employee?.fullName}</p>
+                </div>
+                <div>
+                  <p className="text-text-sec mb-0.5">Ngày & Loại</p>
+                  <p className="font-semibold text-text-primary">
+                    {new Date(explanationApproveModal.date).toLocaleDateString('vi-VN')} ({typeLabel(explanationApproveModal.type)})
+                  </p>
+                </div>
+              </div>
+              <div>
+                <p className="text-sm font-medium text-text-sec mb-1">Lý do giải trình</p>
+                <p className="text-sm p-3 bg-surface-alt rounded-lg border border-border text-text-primary">{explanationApproveModal.reason}</p>
+              </div>
+              <div className="border-t border-border pt-4">
+                <p className="text-sm font-medium text-text-primary mb-1">
+                  {explanationApproveModal.status === 'Pending' && isTeamLead
+                    ? 'Đề xuất giờ check-in / check-out lên Trưởng phòng (Tuỳ chọn)'
+                    : 'Xác nhận giờ chấm công cập nhật (Tuỳ chọn)'}
+                </p>
+                <p className="text-xs text-text-muted mb-3">
+                  Nếu để trống, hệ thống sẽ áp dụng giờ ca hành chính tiêu chuẩn (08:00 - 17:00) khi Trưởng phòng duyệt hoàn tất Cấp 2.
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-text-sec mb-1">Giờ vào</label>
+                    <input
+                      type="datetime-local"
+                      className="w-full p-2 bg-surface text-text-primary border border-border rounded-lg text-xs focus:ring-2 focus:ring-brand-500/30"
+                      value={checkInTime}
+                      onChange={(e) => setCheckInTime(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-text-sec mb-1">Giờ ra</label>
+                    <input
+                      type="datetime-local"
+                      className="w-full p-2 bg-surface text-text-primary border border-border rounded-lg text-xs focus:ring-2 focus:ring-brand-500/30"
+                      value={checkOutTime}
+                      onChange={(e) => setCheckOutTime(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-4 border-t border-border bg-surface-alt flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setExplanationApproveModal(null)}>Hủy</Button>
+              <Button variant="primary" onClick={handleConfirmApproveExplanation}>
+                <Check className="w-4 h-4 mr-1.5" /> {getApprovalButtonText(explanationApproveModal)}
+              </Button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

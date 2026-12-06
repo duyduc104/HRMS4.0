@@ -1,8 +1,10 @@
 const { GoogleGenAI } = require('@google/genai');
-const { Leave, Payroll, Employee, Attendance, AttendanceExplanation, ScheduledEvent, PolicyDocument } = require('../models');
+const { Leave, Payroll, Employee, Attendance, AttendanceExplanation, ScheduledEvent, PolicyDocument, Document } = require('../models');
 const { Op } = require('sequelize');
 const axios = require('axios');
 const Parser = require('rss-parser');
+const { getVietnamDate } = require('../utils/dateUtils');
+const { calculateLeaveDays } = require('../utils/leaveUtils');
 
 // Configure Google GenAI only if key exists
 const apiKey = process.env.GEMINI_API_KEY;
@@ -59,6 +61,49 @@ async function getWeather(city) {
   }
 }
 
+// Sinh danh sach cac thang theo thu tu thoi gian tang dan (ho tro 1 thang cu the hoac N thang truoc/gan nhat)
+function buildMonthBuckets({ months = 6, includeCurrentMonth = true, specificMonth, specificYear } = {}) {
+  const todayVN = getVietnamDate();
+  const [curY, curM] = todayVN.split('-').map(Number);
+
+  if (specificMonth && Number(specificMonth) >= 1 && Number(specificMonth) <= 12) {
+    const m = Number(specificMonth);
+    const y = Number(specificYear) || curY;
+    const mStr = String(m).padStart(2, '0');
+    const lastDay = new Date(y, m, 0).getDate();
+    return [{
+      month: m,
+      year: y,
+      key: `${y}-${mStr}`,
+      label: `T${mStr}/${y}`,
+      startDate: `${y}-${mStr}-01`,
+      endDate: `${y}-${mStr}-${String(lastDay).padStart(2, '0')}`
+    }];
+  }
+
+  const clampedCount = Math.min(Math.max(Number(months) || 6, 1), 12);
+  const endOffset = includeCurrentMonth === false ? 1 : 0;
+  const buckets = [];
+
+  for (let i = clampedCount - 1 + endOffset; i >= endOffset; i--) {
+    const d = new Date(curY, curM - 1 - i, 1);
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const mStr = String(m).padStart(2, '0');
+    const lastDay = new Date(y, m, 0).getDate();
+    buckets.push({
+      month: m,
+      year: y,
+      key: `${y}-${mStr}`,
+      label: `T${mStr}/${y}`,
+      startDate: `${y}-${mStr}-01`,
+      endDate: `${y}-${mStr}-${String(lastDay).padStart(2, '0')}`
+    });
+  }
+
+  return buckets;
+}
+
 // Ham nay dung de xu ly hoi dap thong minh voi AI Agent, dieu phoi Function Calling tra cuu du lieu va sinh ChatOps
 async function handleAIQuery(userId, userMessage, userRoles = [], history = [], currentPath = '') {
   if (!ai) {
@@ -66,7 +111,7 @@ async function handleAIQuery(userId, userMessage, userRoles = [], history = [], 
   }
 
   const isAdmin = userRoles.includes('admin') || userRoles.includes('hr_manager');
-  const isManager = userRoles.includes('department_manager') || isAdmin;
+  const isManager = userRoles.includes('department_manager') || userRoles.includes('team_lead') || isAdmin;
 
   let roleInstructions = '';
   if (isAdmin) {
@@ -82,12 +127,28 @@ async function handleAIQuery(userId, userMessage, userRoles = [], history = [], 
 
   let formattedHistory = [];
   if (Array.isArray(history)) {
-    formattedHistory = history
-      .filter(m => m.senderId !== 'system')
-      .map(m => ({
-        role: m.senderId === 'me' ? 'user' : 'model',
-        parts: [{ text: m.content || '' }]
+    const cleaned = history
+      .filter((m) => m && m.senderId !== 'system' && String(m.content || '').trim() !== '')
+      .map((m) => ({
+        role: m.senderId === 'me' || m.role === 'user' ? 'user' : 'model',
+        text: String(m.content || m.text || '')
       }));
+
+    // Gemini yeu cau tin nhan dau tien trong history phai la 'user' va luon phien user <-> model
+    for (const item of cleaned) {
+      if (formattedHistory.length === 0 && item.role !== 'user') {
+        continue;
+      }
+      const prev = formattedHistory[formattedHistory.length - 1];
+      if (prev && prev.role === item.role) {
+        prev.parts[0].text += `\n${item.text}`;
+      } else {
+        formattedHistory.push({
+          role: item.role,
+          parts: [{ text: item.text }]
+        });
+      }
+    }
   }
 
   try {
@@ -100,7 +161,7 @@ QUAN TRỌNG: Bạn được phép trả lời và hỗ trợ MỌI VẤN ĐỀ,
 KHI CUNG CẤP DỮ LIỆU: Bạn PHẢI KIỂM TRA QUYỀN (Roles) của người dùng hiện tại một cách khắt khe. Bất cứ dữ liệu nào trong hệ thống đều có thể được hỏi, nhưng nếu người dùng không đủ quyền (ví dụ: nhân viên thường muốn xem lương người khác, hoặc xem log bảo mật của admin), hãy từ chối lịch sự và báo rằng họ không có quyền truy cập thông tin này.
 
 Bạn đang trò chuyện với một người dùng có các quyền: ${userRoles.join(', ')}.
-Thời gian hiện tại của hệ thống là: ${new Date().toISOString()} (hãy dùng thông tin này khi người dùng hỏi về ngày tháng năm).
+Thời gian hiện tại của hệ thống (giờ Việt Nam UTC+7) là: ${new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' })} (hãy dùng thông tin này khi người dùng hỏi về ngày tháng năm).
 ${currentPath ? `Ngữ cảnh màn hình hiện tại của người dùng là: ${currentPath}. Nếu câu hỏi liên quan đến nội dung màn hình hiện tại, hãy cân nhắc sử dụng các tool tương ứng (ví dụ: đang ở /events thì dùng get_my_events) để lấy dữ liệu trang đó.` : ''}
 
 CÁC QUY TẮC QUAN TRỌNG:
@@ -117,11 +178,12 @@ Các trang nội bộ hợp lệ:
 - Hồ sơ: /profile
 - Bảng tin: /feed
 - Onboarding: /onboarding
-- Chính sách và Tài liệu: /policies
+- Chính sách: /policies
+- Kho tài liệu AI: /documents
 - Chat: /chat${roleInstructions}
 
 TÍNH NĂNG CHATOPS (QUAN TRỌNG):
-1. Khi người dùng muốn xin nghỉ phép (tạo đơn), KHÔNG gọi tool \`create_leave_request\` nữa. Hãy trả về CHÍNH XÁC một khối mã markdown ngôn ngữ là \`chatops\` với JSON chứa thông tin đơn nghỉ phép để giao diện tự hiển thị Form. (Định dạng startDate/endDate là YYYY-MM-DDTHH:mm:00). Ví dụ:
+1. Khi người dùng muốn xin nghỉ phép (tạo đơn), hãy trả về CHÍNH XÁC một khối mã markdown ngôn ngữ là \`chatops\` với JSON chứa thông tin đơn nghỉ phép để giao diện tự hiển thị Form xác nhận. (Định dạng startDate/endDate là YYYY-MM-DDTHH:mm:00). Ví dụ:
 \`\`\`chatops
 {
   "type": "leave_request",
@@ -132,22 +194,27 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
 }
 \`\`\`
 
-2. Khi Quản lý yêu cầu "vẽ biểu đồ" (ví dụ vẽ biểu đồ số người đi muộn, thống kê nhân viên nghỉ phép), hãy gọi các tool \`manager_get_...\` để lấy dữ liệu thực tế, tổng hợp lại và trả về khối mã \`chatops\` sau để giao diện tự vẽ biểu đồ:
+2. Khi người dùng hoặc Quản lý yêu cầu "vẽ biểu đồ / vẽ sơ đồ / thống kê qua các tháng":
+- Nếu hỏi cho **cá nhân** (lương, đi muộn, ngày công, nghỉ phép các tháng trước): BẮT BUỘC gọi tool \`get_my_monthly_analytics\`.
+- Nếu Quản lý/Admin/Kế toán hỏi **toàn công ty / phòng ban / nhân viên** của **tháng trước hoặc nhiều tháng trước** (đi muộn, chuyên cần, nghỉ phép, quỹ lương): BẮT BUỘC gọi tool \`manager_get_monthly_analytics\` (truyền \`months\` hoặc \`specificMonth\`/\`specificYear\` hoặc \`startMonth\`/\`endMonth\` đúng với yêu cầu). TUYỆT ĐỐI KHÔNG tự bịa số liệu.
+- Giữ nguyên thứ tự thời gian tăng dần từ tháng cũ đến tháng mới khi vẽ biểu đồ xu hướng nhiều tháng.
+- Trả về khối mã \`chatops\` đúng chuẩn sau để giao diện tự vẽ biểu đồ (hỗ trợ \`chartType\`: \`"bar"\`, \`"line"\`, \`"pie"\`; luôn đặt \`xKey\` là khóa nhãn trục X/phân loại và \`yKey\` là khóa giá trị số):
 \`\`\`chatops
 {
   "type": "chart",
   "chartData": {
     "chartType": "bar",
-    "title": "Biểu đồ Đi muộn Tuần này",
+    "title": "Biểu đồ Đi muộn 6 tháng gần nhất",
     "xKey": "name",
     "yKey": "value",
+    "unit": "lượt",
     "data": [
-      { "name": "Nguyễn Văn A", "value": 2 },
-      { "name": "Trần Thị B", "value": 1 }
+      { "name": "T07/2026", "value": 4 },
+      { "name": "T08/2026", "value": 7 }
     ]
   }
 }
-\`\`\` (chartType có thể là bar, line, pie).`,
+\`\`\``,
         tools: [
           {
             functionDeclarations: [
@@ -174,17 +241,15 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
                 }
               },
               {
-                name: "create_leave_request",
-                description: "Tạo đơn xin nghỉ phép.",
+                name: "get_my_monthly_analytics",
+                description: "Lấy thống kê theo từng tháng của chính nhân viên đang chat qua các tháng trước/gần đây (số ngày đi làm, số lần đi muộn, giờ công, lương thực nhận) để tra cứu hoặc vẽ biểu đồ cá nhân.",
                 parameters: {
                   type: "OBJECT",
                   properties: {
-                    leaveType: { type: "STRING", enum: ["Annual"], description: "Loại phép (mặc định Annual)" },
-                    startDate: { type: "STRING", description: "Bắt đầu (YYYY-MM-DDTHH:mm:00)" },
-                    endDate: { type: "STRING", description: "Kết thúc (YYYY-MM-DDTHH:mm:00)" },
-                    reason: { type: "STRING", description: "Lý do xin nghỉ" }
-                  },
-                  required: ["leaveType", "startDate", "endDate", "reason"]
+                    months: { type: "NUMBER", description: "Số tháng gần nhất cần lấy tính lùi từ hiện tại (VD: 3, 6, 12; mặc định 6)" },
+                    specificMonth: { type: "NUMBER", description: "Chỉ lấy 1 tháng cụ thể (1-12) nếu người dùng hỏi đích danh 1 tháng" },
+                    specificYear: { type: "NUMBER", description: "Năm của tháng cụ thể (VD: 2026)" }
+                  }
                 }
               },
               {
@@ -233,7 +298,7 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
               },
               {
                 name: "manager_get_total_payroll",
-                description: "Dành cho quản lý: Lấy tổng quỹ lương phải trả trong một tháng.",
+                description: "Dành cho quản lý/kế toán: Lấy tổng quỹ lương phải trả trong một tháng.",
                 parameters: {
                   type: "OBJECT",
                   properties: {
@@ -241,6 +306,37 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
                     year: { type: "NUMBER", description: "Năm (VD: 2026)" }
                   },
                   required: ["month", "year"]
+                }
+              },
+              {
+                name: "manager_get_monthly_analytics",
+                description: "Dành cho quản lý/admin/kế toán: Thống kê dữ liệu các tháng trước để phân tích và vẽ biểu đồ (hỗ trợ xu hướng qua N tháng gần nhất HOẶC chi tiết theo từng nhân viên/phòng ban trong 1 tháng cụ thể).",
+                parameters: {
+                  type: "OBJECT",
+                  properties: {
+                    metric: {
+                      type: "STRING",
+                      enum: ["late", "attendance", "leave", "payroll"],
+                      description: "Loại số liệu: 'late' (đi muộn), 'attendance' (chuyên cần/ngày công), 'leave' (nghỉ phép), 'payroll' (quỹ lương)"
+                    },
+                    months: {
+                      type: "NUMBER",
+                      description: "Số tháng gần nhất cần thống kê theo chuỗi thời gian (VD: 3, 6, 12; mặc định 6). Bao gồm cả các tháng trước."
+                    },
+                    includeCurrentMonth: {
+                      type: "BOOLEAN",
+                      description: "Có bao gồm tháng hiện tại không (mặc định true; đặt false nếu người dùng nói rõ 'các tháng trước' không tính tháng này)"
+                    },
+                    specificMonth: {
+                      type: "NUMBER",
+                      description: "Nếu người dùng hỏi sâu vào 1 tháng cụ thể (VD: tháng 8), truyền số tháng (1-12) để lấy chi tiết theo từng nhân viên và phòng ban"
+                    },
+                    specificYear: {
+                      type: "NUMBER",
+                      description: "Năm của specificMonth (VD: 2026)"
+                    }
+                  },
+                  required: ["metric"]
                 }
               },
               {
@@ -315,64 +411,119 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
 
     let response = await chat.sendMessage({ message: userMessage });
 
-    // Handle function calls loop
-    while (response.functionCalls && response.functionCalls.length > 0) {
-      const call = response.functionCalls[0];
+    // Handle function calls loop (xu ly dong thoi TOAN BO parallel functionCalls de khong bi loi Gemini 400)
+    const executeSingleToolCall = async (call) => {
       console.log(`[AI] Calling function: ${call.name}`);
-
+      const args = call.args || {};
       let functionResult = {};
 
       if (call.name === 'get_leave_balance') {
-        const leaves = await Leave.findAll({ where: { employeeId: userId, status: 'Approved' } });
-        let usedDays = 0;
-        leaves.forEach(l => {
-          const start = new Date(l.startDate);
-          const end = new Date(l.endDate);
-          const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-          const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-          const diffDays = Math.round((endDay.getTime() - startDay.getTime()) / (1000 * 60 * 60 * 24));
-          
-          if (diffDays === 0) {
-            const hours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-            usedDays += hours <= 4.5 ? 0.5 : 1;
-          } else {
-            usedDays += diffDays + 1;
+        const currentYear = Number(getVietnamDate().split('-')[0]);
+        const yearStart = `${currentYear}-01-01`;
+        const yearEnd = `${currentYear}-12-31`;
+        const leaves = await Leave.findAll({
+          where: {
+            employeeId: userId,
+            leaveType: 'Annual',
+            status: 'Approved',
+            startDate: { [Op.lte]: yearEnd },
+            endDate: { [Op.gte]: yearStart }
           }
         });
-        functionResult = { total_annual_leave: 12, used_leave: usedDays, remaining_leave: 12 - usedDays };
+        const usedDays = calculateLeaveDays(leaves, new Date(`${yearStart}T00:00:00`), new Date(`${yearEnd}T23:59:59`));
+        functionResult = { total_annual_leave: 12, used_leave: usedDays, remaining_leave: Math.max(0, 12 - usedDays) };
       } else if (call.name === 'get_leave_requests') {
         const userLeaves = await Leave.findAll({ where: { employeeId: userId }, order: [['createdAt', 'DESC']], limit: 5 });
         functionResult = userLeaves.length === 0 ? { message: "Bạn chưa có đơn nghỉ phép nào." } : { leaves: userLeaves.map(l => ({ id: l.id, leaveType: l.leaveType, startDate: l.startDate, endDate: l.endDate, reason: l.reason, status: l.status, createdAt: l.createdAt })) };
       } else if (call.name === 'get_salary') {
-        const month = call.args.month;
-        const year = call.args.year || new Date().getFullYear();
+        const month = args.month;
+        const year = args.year || Number(getVietnamDate().split('-')[0]);
         const payroll = await Payroll.findOne({ where: { employeeId: userId, periodMonth: month, periodYear: year } });
         functionResult = payroll ? { month, year, baseSalary: payroll.baseSalary, allowance: payroll.allowance, deductions: payroll.deductions, netSalary: payroll.netSalary, status: payroll.status } : { error: `Không tìm thấy dữ liệu lương tháng ${month}/${year}` };
-      } else if (call.name === 'create_leave_request') {
-        const { leaveType, startDate, endDate, reason } = call.args;
-        try {
-          const newLeave = await Leave.create({ employeeId: userId, leaveType, startDate, endDate, reason, status: 'Pending' });
-          functionResult = { success: true, message: "Đơn nghỉ phép đã được tạo thành công.", leave_id: newLeave.id };
-        } catch (err) {
-          functionResult = { error: "Không thể lưu đơn nghỉ phép." };
-        }
+      } else if (call.name === 'get_my_monthly_analytics') {
+        const buckets = buildMonthBuckets({
+          months: args.months || 6,
+          includeCurrentMonth: true,
+          specificMonth: args.specificMonth,
+          specificYear: args.specificYear
+        });
+        const rangeStart = buckets[0].startDate;
+        const rangeEnd = buckets[buckets.length - 1].endDate;
+
+        const [attRows, payRows, leaveRows] = await Promise.all([
+          Attendance.findAll({
+            where: { employeeId: userId, date: { [Op.between]: [rangeStart, rangeEnd] } },
+            attributes: ['date', 'status']
+          }),
+          Payroll.findAll({
+            where: {
+              employeeId: userId,
+              [Op.or]: buckets.map((b) => ({ periodMonth: b.month, periodYear: b.year }))
+            },
+            attributes: ['periodMonth', 'periodYear', 'netSalary', 'workedHours', 'status']
+          }),
+          Leave.findAll({
+            where: {
+              employeeId: userId,
+              status: 'Approved',
+              startDate: { [Op.lte]: rangeEnd },
+              endDate: { [Op.gte]: rangeStart }
+            }
+          })
+        ]);
+
+        const monthlyStats = buckets.map((b) => {
+          const monthAtt = attRows.filter((a) => String(a.date).startsWith(b.key));
+          const lateCount = monthAtt.filter((a) => a.status === 'Late').length;
+          const presentDays = monthAtt.filter((a) => ['Present', 'Late', 'Half-day'].includes(a.status)).length;
+          const pay = payRows.find((p) => Number(p.periodMonth) === b.month && Number(p.periodYear) === b.year);
+          const leaveDays = calculateLeaveDays(leaveRows, new Date(`${b.startDate}T00:00:00`), new Date(`${b.endDate}T23:59:59`));
+
+          return {
+            period: b.label,
+            month: b.month,
+            year: b.year,
+            presentDays,
+            lateCount,
+            leaveDays,
+            workedHours: pay ? Number(pay.workedHours || 0) : 0,
+            netSalary: pay ? Math.round(Number(pay.netSalary || 0)) : 0,
+            payrollStatus: pay ? pay.status : 'Chưa tạo'
+          };
+        });
+
+        functionResult = { months: monthlyStats };
       } else if (call.name === 'get_attendance_today') {
-        const today = new Date().toISOString().split('T')[0];
+        const today = getVietnamDate();
         const att = await Attendance.findOne({ where: { employeeId: userId, date: today } });
         functionResult = att ? { status: att.status, checkIn: att.checkInTime, checkOut: att.checkOutTime } : { error: "Bạn chưa chấm công hôm nay." };
       } else if (call.name === 'get_attendance_late_this_month') {
-        const now = new Date();
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-        const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
+        const todayVN = getVietnamDate();
+        const [yearStr, monthStr] = todayVN.split('-');
+        const y = Number(yearStr);
+        const m = Number(monthStr);
+        const lastDay = new Date(y, m, 0).getDate();
+        const startOfMonth = `${yearStr}-${monthStr}-01`;
+        const endOfMonth = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`;
         const lateCount = await Attendance.count({ where: { employeeId: userId, date: { [Op.between]: [startOfMonth, endOfMonth] }, status: 'Late' } });
-        functionResult = { late_count: lateCount, month: now.getMonth() + 1 };
+        functionResult = { late_count: lateCount, month: m };
       } else if (call.name === 'check_missing_punch') {
-        const att = await Attendance.findOne({ where: { employeeId: userId, date: call.args.date } });
-        functionResult = att ? { status: att.status, checkIn: att.checkInTime, checkOut: att.checkOutTime } : { error: `Không có dữ liệu chấm công ngày ${call.args.date}` };
+        const att = await Attendance.findOne({ where: { employeeId: userId, date: args.date } });
+        functionResult = att ? { status: att.status, checkIn: att.checkInTime, checkOut: att.checkOutTime } : { error: `Không có dữ liệu chấm công ngày ${args.date}` };
       } else if (call.name === 'create_attendance_explanation') {
         try {
-          const exp = await AttendanceExplanation.create({ employeeId: userId, type: call.args.type, date: call.args.date, reason: call.args.reason, status: 'Pending' });
-          functionResult = { success: true, explanation_id: exp.id };
+          const monthStr = String(args.date || '').substring(0, 7);
+          const count = monthStr ? await AttendanceExplanation.count({
+            where: { employeeId: userId, date: { [Op.startsWith]: monthStr } }
+          }) : 0;
+          if (count >= 3) {
+            functionResult = { error: "Bạn đã vượt quá giới hạn 3 lần giải trình trong tháng này." };
+          } else {
+            const { getUserRoleInfo, getInitialApprovalStatus } = require('../controllers/leaveController');
+            const initialStatus = getInitialApprovalStatus(getUserRoleInfo({ roles: userRoles }));
+            const exp = await AttendanceExplanation.create({ employeeId: userId, type: args.type, date: args.date, reason: args.reason, status: initialStatus });
+            functionResult = { success: true, explanation_id: exp.id, status: initialStatus };
+          }
         } catch (err) {
           functionResult = { error: "Lỗi tạo đơn giải trình." };
         }
@@ -380,62 +531,230 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
         if (!isManager) {
           functionResult = { error: "Bạn không có quyền truy cập chức năng này." };
         } else {
-          const today = new Date().toISOString().split('T')[0];
+          const today = getVietnamDate();
           const leaves = await Leave.findAll({
             where: { status: 'Approved', startDate: { [Op.lte]: today }, endDate: { [Op.gte]: today } },
             include: [{ model: Employee, as: 'employee', attributes: ['fullName', 'department'] }]
           });
-          functionResult = { count: leaves.length, employees: leaves.map(l => ({ name: l.employee.fullName, department: l.employee.department, reason: l.reason })) };
+          functionResult = { count: leaves.length, employees: leaves.map(l => ({ name: l.employee?.fullName, department: l.employee?.department, reason: l.reason })) };
         }
       } else if (call.name === 'manager_get_late_this_week') {
         if (!isManager) {
           functionResult = { error: "Bạn không có quyền truy cập chức năng này." };
         } else {
-          const now = new Date();
-          const startOfWeek = new Date(now.setDate(now.getDate() - now.getDay() + 1)).toISOString().split('T')[0];
-          const endOfWeek = new Date(now.setDate(now.getDate() - now.getDay() + 7)).toISOString().split('T')[0];
+          const todayVN = getVietnamDate();
+          const [y, m, d] = todayVN.split('-').map(Number);
+          const baseDate = new Date(y, m - 1, d, 12, 0, 0);
+          const dayOfWeek = baseDate.getDay();
+          const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+          const monday = new Date(baseDate);
+          monday.setDate(baseDate.getDate() + diffToMonday);
+          const sunday = new Date(monday);
+          sunday.setDate(monday.getDate() + 6);
+          const startOfWeek = getVietnamDate(monday);
+          const endOfWeek = getVietnamDate(sunday);
           const lates = await Attendance.findAll({
             where: { date: { [Op.between]: [startOfWeek, endOfWeek] }, status: 'Late' },
             include: [{ model: Employee, as: 'employee', attributes: ['fullName', 'department'] }]
           });
-          functionResult = { count: lates.length, records: lates.map(l => ({ name: l.employee.fullName, date: l.date, checkIn: l.checkInTime })) };
+          functionResult = { count: lates.length, records: lates.map(l => ({ name: l.employee?.fullName, date: l.date, checkIn: l.checkInTime })) };
         }
       } else if (call.name === 'manager_get_total_payroll') {
-        if (!isAdmin) {
+        const canViewPayroll = isAdmin || userRoles.includes('accountant');
+        if (!canViewPayroll) {
           functionResult = { error: "Bạn không có quyền truy cập chức năng này." };
         } else {
-          const payrolls = await Payroll.findAll({ where: { periodMonth: call.args.month, periodYear: call.args.year } });
-          const total = payrolls.reduce((sum, p) => sum + p.netSalary, 0);
-          functionResult = { month: call.args.month, year: call.args.year, total_payroll: total };
+          const payrolls = await Payroll.findAll({ where: { periodMonth: args.month, periodYear: args.year } });
+          const total = payrolls.reduce((sum, p) => sum + parseFloat(p.netSalary || 0), 0);
+          functionResult = { month: args.month, year: args.year, total_payroll: Math.round(total) };
+        }
+      } else if (call.name === 'manager_get_monthly_analytics') {
+        const metric = args.metric || 'late';
+        const canViewPayroll = isAdmin || userRoles.includes('accountant');
+
+        if (metric === 'payroll' && !canViewPayroll) {
+          functionResult = { error: "Chỉ Admin, HR Manager hoặc Kế toán mới có quyền xem thống kê quỹ lương." };
+        } else if (metric !== 'payroll' && !isManager && !canViewPayroll) {
+          functionResult = { error: "Bạn không có quyền xem thống kê quản lý toàn công ty." };
+        } else {
+          const buckets = buildMonthBuckets({
+            months: args.months || 6,
+            includeCurrentMonth: args.includeCurrentMonth !== false,
+            specificMonth: args.specificMonth,
+            specificYear: args.specificYear
+          });
+          const rangeStart = buckets[0].startDate;
+          const rangeEnd = buckets[buckets.length - 1].endDate;
+          const isSingleMonth = Boolean(args.specificMonth);
+
+          if (metric === 'payroll') {
+            const payrolls = await Payroll.findAll({
+              where: {
+                [Op.or]: buckets.map((b) => ({ periodMonth: b.month, periodYear: b.year }))
+              },
+              include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
+            });
+
+            if (isSingleMonth) {
+              const b = buckets[0];
+              const byDepartment = {};
+              const byEmployee = payrolls.map((p) => {
+                const dept = p.employee?.department || 'Chưa phân phòng';
+                const net = Math.round(Number(p.netSalary || 0));
+                byDepartment[dept] = (byDepartment[dept] || 0) + net;
+                return {
+                  name: p.employee?.fullName || 'Nhân viên',
+                  department: dept,
+                  netSalary: net,
+                  status: p.status
+                };
+              });
+              functionResult = {
+                period: b.label,
+                totalNetPayroll: byEmployee.reduce((s, e) => s + e.netSalary, 0),
+                employeeCount: byEmployee.length,
+                byDepartment: Object.entries(byDepartment).map(([name, value]) => ({ name, value })),
+                byEmployee
+              };
+            } else {
+              const monthlyTrend = buckets.map((b) => {
+                const rows = payrolls.filter((p) => Number(p.periodMonth) === b.month && Number(p.periodYear) === b.year);
+                const totalNet = Math.round(rows.reduce((s, r) => s + Number(r.netSalary || 0), 0));
+                const totalGross = Math.round(
+                  rows.reduce((s, r) => s + Number(r.baseSalary || 0) + Number(r.allowance || 0) + Number(r.overtimePay || 0), 0)
+                );
+                return {
+                  name: b.label,
+                  period: b.label,
+                  totalNetPayroll: totalNet,
+                  totalGrossPayroll: totalGross,
+                  headcount: rows.length
+                };
+              });
+              functionResult = { metric: 'payroll', monthlyTrend };
+            }
+          } else if (metric === 'leave') {
+            const leaves = await Leave.findAll({
+              where: {
+                status: 'Approved',
+                startDate: { [Op.lte]: rangeEnd },
+                endDate: { [Op.gte]: rangeStart }
+              },
+              include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
+            });
+
+            if (isSingleMonth) {
+              const b = buckets[0];
+              const mStart = new Date(`${b.startDate}T00:00:00`);
+              const mEnd = new Date(`${b.endDate}T23:59:59`);
+              const byEmpMap = {};
+              const byDeptMap = {};
+
+              for (const lv of leaves) {
+                const days = calculateLeaveDays([lv], mStart, mEnd);
+                if (days <= 0) continue;
+                const empName = lv.employee?.fullName || 'Nhân viên';
+                const dept = lv.employee?.department || 'Chưa phân phòng';
+                byEmpMap[empName] = (byEmpMap[empName] || 0) + days;
+                byDeptMap[dept] = (byDeptMap[dept] || 0) + days;
+              }
+
+              functionResult = {
+                period: b.label,
+                byEmployee: Object.entries(byEmpMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
+                byDepartment: Object.entries(byDeptMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
+              };
+            } else {
+              const monthlyTrend = buckets.map((b) => {
+                const mStart = new Date(`${b.startDate}T00:00:00`);
+                const mEnd = new Date(`${b.endDate}T23:59:59`);
+                const totalLeaveDays = leaves.reduce((sum, lv) => sum + calculateLeaveDays([lv], mStart, mEnd), 0);
+                const requestCount = leaves.filter((lv) => String(lv.startDate) <= b.endDate && String(lv.endDate) >= b.startDate).length;
+                return {
+                  name: b.label,
+                  period: b.label,
+                  leaveDays: totalLeaveDays,
+                  requestCount
+                };
+              });
+              functionResult = { metric: 'leave', monthlyTrend };
+            }
+          } else {
+            // metric === 'late' hoac 'attendance'
+            const attRows = await Attendance.findAll({
+              where: { date: { [Op.between]: [rangeStart, rangeEnd] } },
+              include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
+            });
+
+            if (isSingleMonth) {
+              const b = buckets[0];
+              const targetRows = metric === 'late'
+                ? attRows.filter((a) => a.status === 'Late')
+                : attRows.filter((a) => ['Present', 'Late', 'Half-day'].includes(a.status));
+
+              const byEmpMap = {};
+              const byDeptMap = {};
+              for (const r of targetRows) {
+                const empName = r.employee?.fullName || 'Nhân viên';
+                const dept = r.employee?.department || 'Chưa phân phòng';
+                byEmpMap[empName] = (byEmpMap[empName] || 0) + 1;
+                byDeptMap[dept] = (byDeptMap[dept] || 0) + 1;
+              }
+
+              functionResult = {
+                period: b.label,
+                metric,
+                totalRecords: targetRows.length,
+                byEmployee: Object.entries(byEmpMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
+                byDepartment: Object.entries(byDeptMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
+              };
+            } else {
+              const monthlyTrend = buckets.map((b) => {
+                const rows = attRows.filter((a) => String(a.date).startsWith(b.key));
+                const lateCount = rows.filter((a) => a.status === 'Late').length;
+                const presentCount = rows.filter((a) => ['Present', 'Late', 'Half-day'].includes(a.status)).length;
+                const absentCount = rows.filter((a) => a.status === 'Absent').length;
+                return {
+                  name: b.label,
+                  period: b.label,
+                  value: metric === 'late' ? lateCount : presentCount,
+                  lateCount,
+                  presentCount,
+                  absentCount
+                };
+              });
+              functionResult = { metric, monthlyTrend };
+            }
+          }
         }
       } else if (call.name === 'schedule_email') {
         try {
-          const [timePart, datePart] = call.args.timeStr.split(' ');
+          const [timePart, datePart] = args.timeStr.split(' ');
           const [hours, minutes] = timePart.split(':');
           const [day, month, year] = datePart.split('/');
           const scheduledAt = new Date(`${year}-${month}-${day}T${hours}:${minutes}:00`);
           if (isNaN(scheduledAt.getTime()) || scheduledAt < new Date()) {
              functionResult = { error: "Thời gian không hợp lệ hoặc nằm trong quá khứ." };
           } else {
-            let finalRecipients = call.args.to;
-            if (call.args.to === 'ALL') {
+            let finalRecipients = args.to;
+            if (args.to === 'ALL') {
               const allEmps = await Employee.findAll({ where: { isDeleted: false }, attributes: ['email'] });
               finalRecipients = allEmps.map(e => e.email).filter(Boolean).join(', ');
-            } else if (call.args.to.startsWith('DEPT:')) {
-              const deptName = call.args.to.substring(5);
+            } else if (args.to.startsWith('DEPT:')) {
+              const deptName = args.to.substring(5);
               const deptEmps = await Employee.findAll({ where: { department: deptName, isDeleted: false }, attributes: ['email'] });
               finalRecipients = deptEmps.map(e => e.email).filter(Boolean).join(', ');
             }
             if (!finalRecipients) {
-               functionResult = { error: `Không tìm thấy email hợp lệ cho ${call.args.to}` };
+               functionResult = { error: `Không tìm thấy email hợp lệ cho ${args.to}` };
             } else {
               await ScheduledEvent.create({
                 creatorId: userId,
-                title: `AI lên lịch: ${call.args.subject}`,
+                title: `AI lên lịch: ${args.subject}`,
                 type: 'EMAIL',
                 scheduledAt: scheduledAt,
                 status: 'PENDING',
-                payload: { to: finalRecipients, subject: call.args.subject, body: call.args.body, attachments: [] }
+                payload: { to: finalRecipients, subject: args.subject, body: args.body, attachments: [] }
               });
               functionResult = { success: true, message: "Đã lên lịch gửi mail thành công." };
             }
@@ -445,29 +764,29 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
         }
       } else if (call.name === 'schedule_meeting') {
         try {
-          const [timePart, datePart] = call.args.timeStr.split(' ');
+          const [timePart, datePart] = args.timeStr.split(' ');
           const [hours, minutes] = timePart.split(':');
           const [day, month, year] = datePart.split('/');
           const scheduledAt = new Date(`${year}-${month}-${day}T${hours}:${minutes}:00`);
           if (isNaN(scheduledAt.getTime()) || scheduledAt < new Date()) {
              functionResult = { error: "Thời gian không hợp lệ hoặc nằm trong quá khứ." };
           } else {
-            let finalRecipients = call.args.participants;
-            if (call.args.participants === 'ALL') {
+            let finalRecipients = args.participants;
+            if (args.participants === 'ALL') {
               const allEmps = await Employee.findAll({ where: { isDeleted: false }, attributes: ['email'] });
               finalRecipients = allEmps.map(e => e.email).filter(Boolean).join(', ');
-            } else if (call.args.participants.startsWith('DEPT:')) {
-              const deptName = call.args.participants.substring(5);
+            } else if (args.participants.startsWith('DEPT:')) {
+              const deptName = args.participants.substring(5);
               const deptEmps = await Employee.findAll({ where: { department: deptName, isDeleted: false }, attributes: ['email'] });
               finalRecipients = deptEmps.map(e => e.email).filter(Boolean).join(', ');
             }
             if (!finalRecipients) {
-               functionResult = { error: `Không tìm thấy email hợp lệ cho ${call.args.participants}` };
+               functionResult = { error: `Không tìm thấy email hợp lệ cho ${args.participants}` };
             } else {
-              let meetLink = call.args.location;
+              let meetLink = args.location;
               if (!meetLink) {
                 try {
-                  const googleCalendarController = require('./googleCalendarController');
+                  const googleCalendarController = require('../controllers/googleCalendarController');
                   const { google } = require('googleapis');
                   const authClient = await googleCalendarController.getAuthenticatedClient(userId);
                   if (authClient) {
@@ -475,7 +794,7 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
                     const resGcal = await calendar.events.insert({
                       calendarId: 'primary',
                       resource: {
-                        summary: `Họp: ${call.args.title}`,
+                        summary: `Họp: ${args.title}`,
                         start: { dateTime: scheduledAt.toISOString() },
                         end: { dateTime: new Date(scheduledAt.getTime() + 60*60*1000).toISOString() },
                         conferenceData: {
@@ -500,17 +819,17 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
 
               await ScheduledEvent.create({
                 creatorId: userId,
-                title: `Họp: ${call.args.title}`,
+                title: `Họp: ${args.title}`,
                 type: 'MEETING',
                 scheduledAt: scheduledAt,
                 status: 'PENDING',
                 meetLink: meetLink,
                 payload: { 
                   to: finalRecipients, 
-                  subject: `Mời họp: ${call.args.title}`, 
-                  body: `Bạn được mời tham gia cuộc họp: ${call.args.title}\nThời gian: ${call.args.timeStr}\nLink họp: ${meetLink}`,
+                  subject: `Mời họp: ${args.title}`, 
+                  body: `Bạn được mời tham gia cuộc họp: ${args.title}\nThời gian: ${args.timeStr}\nLink họp: ${meetLink}`,
                   participants: finalRecipients, 
-                  title: call.args.title, 
+                  title: args.title, 
                   location: meetLink, 
                   attachments: [] 
                 }
@@ -523,19 +842,56 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
         }
       } else if (call.name === 'search_policies') {
         try {
-          const keyword = call.args.keyword || '';
+          const keyword = args.keyword || '';
           const whereCondition = { status: 'PUBLISHED' };
           if (keyword) {
             whereCondition.title = { [Op.like]: `%${keyword}%` };
           }
-          const policies = await PolicyDocument.findAll({
-            where: whereCondition,
-            attributes: ['id', 'title', 'category', 'description'],
-            limit: 10
-          });
-          functionResult = policies.length > 0 
-            ? { count: policies.length, policies: policies.map(p => ({ id: p.id, title: p.title, category: p.category, description: p.description })) }
-            : { message: "Không tìm thấy tài liệu nào khớp với từ khóa." };
+
+          const docWhere = { status: 'PUBLISHED' };
+          if (keyword) {
+            docWhere.title = { [Op.like]: `%${keyword}%` };
+          }
+
+          const [policies, docs] = await Promise.all([
+            PolicyDocument.findAll({
+              where: whereCondition,
+              attributes: ['id', 'title', 'category', 'description', 'targetRoles'],
+              limit: 20
+            }),
+            Document.findAll({
+              where: docWhere,
+              attributes: ['id', 'title', 'fileName', 'visibility', 'targetRoles', 'targetEmployees', 'senderId'],
+              limit: 20
+            })
+          ]);
+
+          const normalizedUserRoles = (userRoles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+          const accessiblePolicies = isAdmin || normalizedUserRoles.includes('hr_manager')
+            ? policies
+            : policies.filter(p => {
+                const targets = Array.isArray(p.targetRoles) ? p.targetRoles.map(t => String(t).toLowerCase().replace(/\s+/g, '_')) : [];
+                if (targets.length === 0 || targets.includes('all')) return true;
+                return targets.some(t => normalizedUserRoles.includes(t));
+              });
+
+          const accessibleDocs = isAdmin
+            ? docs
+            : docs.filter(d => {
+                if (d.visibility === 'PUBLIC' || String(d.senderId) === String(userId)) return true;
+                const roleTargets = Array.isArray(d.targetRoles) ? d.targetRoles.map(t => String(t).toLowerCase().replace(/\s+/g, '_')) : [];
+                const empTargets = Array.isArray(d.targetEmployees) ? d.targetEmployees.map(e => String(typeof e === 'object' && e ? e.id : e)) : [];
+                return empTargets.includes(String(userId)) || roleTargets.some(t => normalizedUserRoles.includes(t));
+              });
+
+          const items = [
+            ...accessiblePolicies.slice(0, 8).map(p => ({ id: p.id, title: p.title, type: 'policy', page: '/policies', category: p.category, description: p.description })),
+            ...accessibleDocs.slice(0, 8).map(d => ({ id: d.id, title: d.title, type: 'document', page: '/documents', fileName: d.fileName }))
+          ];
+
+          functionResult = items.length > 0 
+            ? { count: items.length, items }
+            : { message: "Không tìm thấy chính sách hoặc tài liệu nào khớp với từ khóa." };
         } catch (err) {
           functionResult = { error: "Lỗi hệ thống khi tìm tài liệu." };
         }
@@ -576,7 +932,7 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
             where: {
               [Op.or]: userConditions,
               scheduledAt: {
-                [Op.gte]: startOfToday // Lấy sự kiện từ đầu ngày hôm nay trở đi
+                [Op.gte]: startOfToday
               }
             },
             order: [['scheduledAt', 'ASC']],
@@ -600,24 +956,29 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
           functionResult = { error: "Lỗi khi lấy danh sách sự kiện." };
         }
       } else if (call.name === 'get_weather') {
-        functionResult = await getWeather(call.args.city);
+        functionResult = await getWeather(args.city);
       } else if (call.name === 'get_news') {
         functionResult = await getNews();
       }
 
-      // Đảm bảo functionResult luôn là một Object (Struct) - không phải Array
       const safeResponse = (typeof functionResult === 'object' && functionResult !== null && !Array.isArray(functionResult)) 
         ? functionResult 
         : { result: functionResult };
 
-      // Send the function response back to the model - đúng cú pháp SDK @google/genai
+      return {
+        functionResponse: {
+          name: call.name,
+          response: safeResponse
+        }
+      };
+    };
+
+    while (response.functionCalls && response.functionCalls.length > 0) {
+      const responseParts = await Promise.all(
+        response.functionCalls.map((call) => executeSingleToolCall(call))
+      );
       response = await chat.sendMessage({
-        message: [{
-          functionResponse: {
-            name: call.name,
-            response: safeResponse
-          }
-        }]
+        message: responseParts
       });
     }
 
@@ -636,29 +997,70 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
   }
 }
 
-// Ham nay dung de phan tich doan van ban giong noi va boc tach y dinh sang JSON tao don xin nghi phep tu dong
+// Ham nay dung de phan tich cau lenh giong noi (Voice Command / Voice Search) thanh JSON da y dinh:
+// Ho tro: dieu huong chuc nang (navigate), tim kiem nhan vien/tai lieu/chuc nang (search), tao don nghi phep (leave_request), tao giai trinh cham cong (explanation_request)
 async function parseVoiceToForm(text) {
-  if (!ai) return { error: "AI chưa được cấu hình" };
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return { intent: 'unknown' };
+
+  // Fallback rút gọn từ khóa tìm kiếm nếu không có AI hoặc AI quá tải
+  const extractFallbackSearchQuery = (raw) => {
+    return raw
+      .replace(/^(hãy|vui lòng|cho tôi|giúp tôi|tôi muốn|mở|đi tới|đi đến|vào|chuyển sang|tìm kiếm|tìm|tra cứu|xem)\s+/gi, '')
+      .replace(/^(trang|mục|phần|chức năng|phân hệ)\s+/gi, '')
+      .trim() || raw;
+  };
+
+  if (!ai) {
+    return { intent: 'search', query: extractFallbackSearchQuery(cleanText) };
+  }
 
   try {
-    const prompt = `Bạn là trợ lý AI phân tích ý định (Intent Parser) cho hệ thống nhân sự.
-Người dùng nói: "${text}"
+    const nowVN = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const todayDateVN = nowVN.slice(0, 10);
+    const prompt = `Bạn là trợ lý điều khiển & tìm kiếm giọng nói thông minh (Voice Intent Parser) cho hệ thống quản trị nhân sự HRMS.
+Người dùng vừa nói: "${cleanText}"
+Thời điểm hiện tại (giờ Việt Nam UTC+7): ${nowVN}
 
-Nhiệm vụ của bạn:
-1. Phân tích xem người dùng muốn làm gì. Nếu muốn xin nghỉ phép (leave_request), hãy trích xuất loại nghỉ phép (mặc định luôn là Annual), ngày bắt đầu (startDate), ngày kết thúc (endDate) dưới định dạng ISO 8601 (YYYY-MM-DDTHH:mm:00), và lý do (reason).
-Lưu ý quan trọng về thời gian (tính từ thời điểm hiện tại: ${new Date().toISOString()}):
-- Nếu nói "sáng" (ví dụ: sáng mai, sáng ngày kia): Giờ bắt đầu 08:00:00, Giờ kết thúc 12:00:00 (Tính là nửa ca).
-- Nếu nói "chiều" (ví dụ: chiều mai, chiều hôm nay): Giờ bắt đầu 13:00:00, Giờ kết thúc 17:00:00 (Tính là nửa ca).
-- Nếu nói "cả ngày" hoặc không nói rõ buổi (ví dụ: ngày mai, ngày kia): Giờ bắt đầu 08:00:00, Giờ kết thúc 17:00:00 (Tính là full ca).
-- Nhớ tính toán ngày chính xác: "ngày mai" = ngày hiện tại + 1, "ngày kia" = ngày hiện tại + 2.
-2. Trả về DUY NHẤT một chuỗi JSON chuẩn (không có markdown \`\`\`json), với cấu trúc:
-{
-  "intent": "leave_request", // hoặc "unknown" nếu không hiểu
-  "leaveType": "Annual", // Luôn luôn là "Annual" (Nghỉ phép)
-  "startDate": "2026-07-07T08:00:00",
-  "endDate": "2026-07-07T12:00:00",
-  "reason": "lý do trích xuất được"
-}`;
+Hãy phân loại câu nói vào ĐÚNG 1 trong 4 intent dưới đây và trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc \`\`\`json):
+
+1. Nếu người dùng muốn MỞ / ĐI TỚI một trang chức năng cụ thể trong hệ thống:
+Danh sách đường dẫn hợp lệ:
+- "/" : Tổng quan, Dashboard, Trang chủ
+- "/attendance" : Chấm công, Điểm danh, Check-in, Check-out, Lịch sử chấm công
+- "/leave" : Nghỉ phép, Đơn nghỉ của tôi
+- "/leave?tab=approval" : Duyệt đơn nghỉ phép, Theo dõi đơn nghỉ
+- "/leave?tab=my-explanation" : Giải trình của tôi, Lịch sử giải trình
+- "/leave?tab=explanation-approval" : Duyệt giải trình chấm công
+- "/payroll" : Bảng lương, Phiếu lương, Tiền lương, Ứng lương, Tạm ứng
+- "/employees" : Quản lý nhân viên, Danh sách nhân sự
+- "/documents" : Kho tài liệu, Văn bản công ty
+- "/policies" : Chính sách, Nội quy, Quy định công ty
+- "/chat" : Tin nhắn, Trò chuyện, Mạng nội bộ, Chat
+- "/events" : Lịch họp, Sự kiện
+- "/ai-tools" : Công cụ AI, Kiểm tra lừa đảo, Xác thực tài liệu
+- "/onboarding" : Onboarding, Hội nhập nhân viên mới
+- "/profile" : Hồ sơ cá nhân, Tài khoản của tôi
+- "/security" : Bảo mật, Nhật ký truy cập, Phân quyền RBAC, Web Filter
+- "/settings" : Cài đặt hệ thống, Cấu hình, Phòng ban, Quản lý Menu Sidebar
+JSON trả về:
+{ "intent": "navigate", "path": "<đường_dẫn>", "label": "<tên chức năng tiếng Việt>" }
+
+2. Nếu người dùng muốn TẠO ĐƠN XIN NGHỈ PHÉP cụ thể (có nhắc xin nghỉ ngày nào / buổi nào / lý do):
+- "sáng": 08:00:00 đến 12:00:00; "chiều": 13:00:00 đến 17:00:00; cả ngày / không nói rõ buổi: 08:00:00 đến 17:00:00.
+- leaveType: "Sick" (nếu ốm/khám bệnh), "Personal" (việc riêng/cưới hỏi), "Unpaid" (không lương), mặc định "Annual".
+JSON trả về:
+{ "intent": "leave_request", "leaveType": "Annual", "startDate": "YYYY-MM-DDTHH:mm:00", "endDate": "YYYY-MM-DDTHH:mm:00", "reason": "<lý do>" }
+
+3. Nếu người dùng muốn TẠO ĐƠN GIẢI TRÌNH CHẤM CÔNG cụ thể (đi muộn, quên chấm công, về sớm kèm ngày/lý do):
+- type: "Late" (đi muộn/trễ), "Missing_Punch" (quên chấm công/quên check-in/check-out), "Leave_Early" (về sớm).
+- date: "YYYY-MM-DD" (mặc định hôm nay "${todayDateVN}" nếu không nói rõ ngày).
+JSON trả về:
+{ "intent": "explanation_request", "date": "${todayDateVN}", "type": "Late", "reason": "<lý do>" }
+
+4. Nếu người dùng muốn TÌM KIẾM nhân viên, đồng nghiệp, nhắn tin cho ai đó, hoặc tìm từ khóa chung:
+JSON trả về:
+{ "intent": "search", "query": "<từ khóa cốt lõi đã lược bỏ các từ thừa như 'tìm', 'tìm kiếm', 'nhân viên'>" }`;
 
     const response = await ai.models.generateContent({
       model: AI_MODEL,
@@ -666,18 +1068,15 @@ Lưu ý quan trọng về thời gian (tính từ thời điểm hiện tại: $
     });
     
     const resultText = response.text.replace(/```json/g, '').replace(/```/g, '').trim();
-    return JSON.parse(resultText);
+    const parsed = JSON.parse(resultText);
+    if (!parsed || !parsed.intent || parsed.intent === 'unknown') {
+      return { intent: 'search', query: extractFallbackSearchQuery(cleanText) };
+    }
+    return parsed;
   } catch (error) {
     console.error("[AI Voice Parser Error]:", error);
-    if (error.status === 429) {
-      let delay = 60;
-      const match = error.message && error.message.match(/retry in ([\d\.]+)s/);
-      if (match && match[1]) {
-        delay = Math.ceil(parseFloat(match[1]));
-      }
-      throw new Error(`RATE_LIMIT:${delay}`);
-    }
-    return { error: "Lỗi phân tích giọng nói" };
+    // Kể cả khi AI bị Rate Limit 429 hoặc lỗi mạng, vẫn trả về tìm kiếm từ khóa để người dùng không bị gián đoạn!
+    return { intent: 'search', query: extractFallbackSearchQuery(cleanText) };
   }
 }
 

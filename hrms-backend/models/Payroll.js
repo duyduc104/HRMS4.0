@@ -64,6 +64,16 @@ const Payroll = sequelize.define('Payroll', {
   status: {
     type: DataTypes.ENUM('Pending', 'Approved', 'Paid'),
     defaultValue: 'Pending',
+  },
+  paymentDate: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    comment: 'Thời điểm giải ngân chuyển khoản thành công qua SePay',
+  },
+  transactionRef: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+    comment: 'Mã tham chiếu giao dịch ngân hàng / SePay',
   }
 }, {
   tableName: 'Payrolls',

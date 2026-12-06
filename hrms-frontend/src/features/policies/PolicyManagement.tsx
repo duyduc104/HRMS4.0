@@ -34,8 +34,9 @@ export function PolicyManagement() {
   const [selectedPolicyForAI, setSelectedPolicyForAI] = useState<PolicyDocumentItem | null>(null);
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
 
-  // Create Modal State
+  // Create / Edit Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
@@ -56,13 +57,14 @@ export function PolicyManagement() {
   const backendBase = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
 
   const userRole = user?.role ? user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
-  const isAdminOrHR = userRole === 'admin' || userRole === 'hr_manager' || user?.roles?.some((r: any) => r.name === 'admin' || r.name === 'hr_manager');
+  const userRoles = (user?.roles || []).map((r: any) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+  const isAdminOrHR = [userRole, ...userRoles].some(r => ['admin', 'hr_manager'].includes(r));
 
   useEffect(() => {
     fetchPolicies();
     if (isAdminOrHR) {
-      api.get('/employees').then(res => setEmployees(res.data)).catch(console.error);
-      api.get('/roles').then(res => setRoles(res.data)).catch(console.error);
+      api.get('/employees').then(res => setEmployees(Array.isArray(res.data) ? res.data : res.data?.data || [])).catch(console.error);
+      api.get('/roles').then(res => setRoles(Array.isArray(res.data) ? res.data : res.data?.data || [])).catch(console.error);
     }
   }, [isAdminOrHR]);
 
@@ -98,8 +100,11 @@ export function PolicyManagement() {
       const fileUrl = res.data.url;
       let extractedText = '';
 
-      // Nếu là ảnh (PNG, JPG, JPEG, WEBP) -> Gọi Gemini AI OCR để trích xuất văn bản
-      if (file.type.startsWith('image/') || /\.(png|jpg|jpeg|webp)$/i.test(file.name)) {
+      // Nếu là ảnh, PDF hoặc Word -> Gọi backend trích xuất văn bản
+      if (
+        file.type.startsWith('image/') ||
+        /\.(png|jpg|jpeg|webp|pdf|docx|doc)$/i.test(file.name)
+      ) {
         const base64Data = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result as string);
@@ -115,13 +120,13 @@ export function PolicyManagement() {
           });
           extractedText = ocrRes.data.extractedText || '';
           if (extractedText) {
-            toast.success('Đã tự động đọc và trích xuất chữ từ ảnh bằng Gemini AI!', { id: 'policy-upload' });
+            toast.success(ocrRes.data.message || 'Đã tự động đọc và trích xuất nội dung tệp!', { id: 'policy-upload' });
           } else {
-            toast.success('Đã tải ảnh lên thành công!', { id: 'policy-upload' });
+            toast.success('Đã tải tệp lên thành công!', { id: 'policy-upload' });
           }
         } catch (ocrErr) {
-          console.warn('Lỗi OCR ảnh:', ocrErr);
-          toast.success('Đã tải ảnh lên thành công!', { id: 'policy-upload' });
+          console.warn('Lỗi trích xuất tệp:', ocrErr);
+          toast.success('Đã tải tệp lên thành công!', { id: 'policy-upload' });
         }
       } else if (file.type.includes('text') || file.name.endsWith('.txt')) {
         extractedText = await file.text();
@@ -144,6 +149,37 @@ export function PolicyManagement() {
     }
   };
 
+  const resetPolicyForm = () => {
+    setEditingPolicyId(null);
+    setFormData({
+      title: '',
+      category: 'POLICY',
+      description: '',
+      content: '',
+      fileUrl: '',
+      fileName: '',
+      contactEmployeeId: '',
+      targetRoles: ['ALL'],
+      scheduledPublishAt: ''
+    });
+  };
+
+  const openEditPolicy = (p: PolicyDocumentItem) => {
+    setEditingPolicyId(String(p.id));
+    setFormData({
+      title: p.title || '',
+      category: (p.category as any) || 'POLICY',
+      description: p.description || '',
+      content: p.content || '',
+      fileUrl: p.fileUrl || '',
+      fileName: p.fileName || '',
+      contactEmployeeId: p.contactPerson?.id ? String(p.contactPerson.id) : '',
+      targetRoles: Array.isArray(p.targetRoles) && p.targetRoles.length > 0 ? p.targetRoles : ['ALL'],
+      scheduledPublishAt: p.scheduledPublishAt ? new Date(p.scheduledPublishAt).toISOString().slice(0, 16) : ''
+    });
+    setIsCreateModalOpen(true);
+  };
+
   const handleCreatePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.title.trim()) {
@@ -152,23 +188,18 @@ export function PolicyManagement() {
     }
 
     try {
-      await policyServices.createPolicy(formData);
-      toast.success('Thành công', formData.scheduledPublishAt ? 'Đã lên lịch công bố chính sách thành công!' : 'Đã đăng chính sách mới thành công!');
+      if (editingPolicyId) {
+        await policyServices.updatePolicy(editingPolicyId, formData);
+        toast.success('Thành công', 'Đã cập nhật chính sách thành công!');
+      } else {
+        await policyServices.createPolicy(formData);
+        toast.success('Thành công', formData.scheduledPublishAt ? 'Đã lên lịch công bố chính sách thành công!' : 'Đã đăng chính sách mới thành công!');
+      }
       setIsCreateModalOpen(false);
-      setFormData({
-        title: '',
-        category: 'POLICY',
-        description: '',
-        content: '',
-        fileUrl: '',
-        fileName: '',
-        contactEmployeeId: '',
-        targetRoles: ['ALL'],
-        scheduledPublishAt: ''
-      });
+      resetPolicyForm();
       fetchPolicies();
     } catch (err: any) {
-      toast.error('Thất bại', err.response?.data?.message || 'Có lỗi xảy ra khi tạo chính sách');
+      toast.error('Thất bại', err.response?.data?.message || 'Có lỗi xảy ra khi lưu chính sách');
     }
   };
 
@@ -367,14 +398,26 @@ export function PolicyManagement() {
                       ) : null}
 
                       {isAdminOrHR && (
-                        <Button 
-                          size="sm" 
-                          variant="ghost" 
-                          className="text-red-500 hover:bg-red-50 px-2"
-                          onClick={() => handleDeletePolicy(p.id)}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 px-2"
+                            onClick={() => openEditPolicy(p)}
+                            title="Chỉnh sửa chính sách"
+                          >
+                            <Edit className="w-4 h-4" />
+                          </Button>
+                          <Button 
+                            size="sm" 
+                            variant="ghost" 
+                            className="text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 px-2"
+                            onClick={() => handleDeletePolicy(p.id)}
+                            title="Xóa chính sách"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </>
                       )}
                     </div>
 
@@ -401,8 +444,16 @@ export function PolicyManagement() {
         </div>
       )}
 
-      {/* Modal Tạo chính sách mới */}
-      <Modal isOpen={isCreateModalOpen} onClose={() => setIsCreateModalOpen(false)} title="Tạo Chính Sách / Thông Báo Mới" size="lg">
+      {/* Modal Tạo / Sửa chính sách */}
+      <Modal
+        isOpen={isCreateModalOpen}
+        onClose={() => {
+          setIsCreateModalOpen(false);
+          resetPolicyForm();
+        }}
+        title={editingPolicyId ? 'Chỉnh Sửa Chính Sách / Thông Báo' : 'Tạo Chính Sách / Thông Báo Mới'}
+        size="lg"
+      >
         <form onSubmit={handleCreatePolicy} className="space-y-4">
           
           <Input 
@@ -468,7 +519,7 @@ export function PolicyManagement() {
                 Tất cả mọi người (ALL)
               </label>
 
-              {['admin', 'hr_manager', 'department_manager', 'employee'].map(r => (
+              {['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee'].map(r => (
                 <label key={r} className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                   <input
                     type="checkbox"
@@ -482,7 +533,7 @@ export function PolicyManagement() {
                     }}
                     className="rounded text-brand-600"
                   />
-                  {r === 'admin' ? 'Admin' : r === 'hr_manager' ? 'Quản lý HR' : r === 'department_manager' ? 'Trưởng phòng' : 'Nhân viên'}
+                  {r === 'admin' ? 'Admin' : r === 'hr_manager' ? 'Quản lý HR' : r === 'department_manager' ? 'Trưởng phòng' : r === 'team_lead' ? 'Trưởng nhóm' : r === 'accountant' ? 'Kế toán' : 'Nhân viên'}
                 </label>
               ))}
             </div>
@@ -523,8 +574,8 @@ export function PolicyManagement() {
           </div>
 
           <div className="pt-4 flex justify-end gap-2 border-t border-border">
-            <Button type="button" variant="ghost" onClick={() => setIsCreateModalOpen(false)}>Hủy</Button>
-            <Button type="submit">Xác nhận Đăng / Hẹn giờ</Button>
+            <Button type="button" variant="ghost" onClick={() => { setIsCreateModalOpen(false); resetPolicyForm(); }}>Hủy</Button>
+            <Button type="submit">{editingPolicyId ? 'Lưu cập nhật' : 'Xác nhận Đăng / Hẹn giờ'}</Button>
           </div>
 
         </form>

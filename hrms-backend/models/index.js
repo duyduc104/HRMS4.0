@@ -57,6 +57,7 @@ Attendance.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
 
 Employee.hasMany(Leave, { foreignKey: 'employeeId', as: 'leaves' });
 Leave.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
+Leave.belongsTo(Employee, { foreignKey: 'teamLeadApprovedBy', as: 'teamLeadApprover' });
 Leave.belongsTo(Employee, { foreignKey: 'managerApprovedBy', as: 'managerApprover' });
 Leave.belongsTo(Employee, { foreignKey: 'hrApprovedBy', as: 'hrApprover' });
 Leave.belongsTo(Employee, { foreignKey: 'approvedBy', as: 'approver' });
@@ -97,6 +98,7 @@ Message.hasMany(Message, { as: 'replies', foreignKey: 'replyToId' });
 // Attendance Explanation Relationships
 Employee.hasMany(AttendanceExplanation, { foreignKey: 'employeeId', as: 'explanations' });
 AttendanceExplanation.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
+AttendanceExplanation.belongsTo(Employee, { foreignKey: 'teamLeadApprovedBy', as: 'teamLeadApprover' });
 AttendanceExplanation.belongsTo(Employee, { foreignKey: 'managerApprovedBy', as: 'managerApprover' });
 AttendanceExplanation.belongsTo(Employee, { foreignKey: 'hrApprovedBy', as: 'hrApprover' });
 AttendanceExplanation.belongsTo(Employee, { foreignKey: 'approvedBy', as: 'approver' });

@@ -9,6 +9,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { toast } from '../../stores/useToastStore';
 import { Avatar } from '../ui/Avatar/Avatar';
 import api from '../../services/api';
+import { matchInstantVoiceCommand, stripVoiceCommandPrefixes } from '../../utils/voiceCommandMatcher';
 
 interface TopbarProps {
   onToggleSidebar: () => void;
@@ -23,6 +24,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   const [showDropdown, setShowDropdown] = useState(false);
   const [showNotifDropdown, setShowNotifDropdown] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [voicePaletteQuery, setVoicePaletteQuery] = useState('');
   const [notifications, setNotifications] = useState<any[]>([]);
   const employeesRef = useRef<any[]>([]);
   
@@ -44,13 +46,18 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
     const path = location.pathname;
     if (path === '/') return 'Tổng quan';
     if (path.startsWith('/employees')) return 'Quản lý Nhân viên';
-    if (path.startsWith('/attendance')) return 'Chấm công';
+    if (path.startsWith('/attendance') || path.startsWith('/explanation')) return 'Chấm công';
     if (path.startsWith('/leave')) return 'Nghỉ phép';
     if (path.startsWith('/payroll')) return 'Bảng lương';
-    if (path.startsWith('/performance')) return 'Hiệu suất (KPI)';
-    if (path.startsWith('/security')) return 'Bảo mật & Log';
+    if (path.startsWith('/events')) return 'Lịch & Sự kiện';
+    if (path.startsWith('/onboarding')) return 'Onboarding';
+    if (path.startsWith('/ai-tools')) return 'Công cụ AI';
+    if (path.startsWith('/feed')) return 'Bảng tin nội bộ';
+    if (path.startsWith('/security')) return 'Bảo mật & Nhật ký';
     if (path.startsWith('/settings')) return 'Cài đặt';
     if (path.startsWith('/chat')) return 'Mạng nội bộ';
+    if (path.startsWith('/documents')) return 'Kho tài liệu';
+    if (path.startsWith('/policies')) return 'Chính sách';
     if (path.startsWith('/profile')) return 'Hồ sơ cá nhân';
     return 'Hệ thống Nhân sự';
   };
@@ -118,13 +125,13 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
 
     // 2. Lắng nghe cảnh báo bảo mật (Dành cho admin)
     socket.on('new_access_log', (data: any) => {
-      const isAdmin = user.role === 'admin' || user.roles?.some((r: any) => r.name === 'admin');
+      const isAdmin = user.role === 'admin' || user.roles?.some((r: any) => (typeof r === 'string' ? r : r.name) === 'admin');
       if (data.action === 'blocked' && isAdmin) {
         setNotifications(prev => [{
           id: Date.now() + Math.random(),
           type: 'security',
           title: 'Cảnh báo bảo mật',
-          message: `Nhân viên ${data.Employee?.fullName || 'Unknown'} truy cập web cấm.`,
+          message: `Nhân viên ${(data.employee || data.Employee)?.fullName || 'Unknown'} truy cập web cấm.`,
           link: '/security',
           read: false,
           time: new Date()
@@ -185,6 +192,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
     navigate('/login');
   };
 
+  const openSearchWithQuery = (queryStr: string) => {
+    setVoicePaletteQuery(queryStr);
+    setIsCommandPaletteOpen(true);
+  };
+
   const handleVoiceCommand = () => {
     // @ts-ignore
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -193,6 +205,13 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
       return;
     }
 
+    const normalizedRoles = [
+      (user?.role || '').toLowerCase().replace(/\s+/g, '_'),
+      ...(user?.roles || []).map((r: any) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'))
+    ];
+    const isAdminUser = normalizedRoles.includes('admin');
+    const canViewEmployees = normalizedRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant'].includes(r));
+
     const recognition = new SpeechRecognition();
     recognition.lang = 'vi-VN';
     recognition.interimResults = false;
@@ -200,34 +219,60 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
 
     recognition.onstart = () => {
       setIsListening(true);
-      toast.info("Đang nghe... Hãy nói yêu cầu của bạn");
+      toast.info("Đang nghe... Hãy nói tên chức năng, nhân viên hoặc yêu cầu xin nghỉ/giải trình");
     };
 
     recognition.onresult = async (event: any) => {
-      const text = event.results[0][0].transcript;
+      const text = (event.results[0][0].transcript || '').trim();
       setIsListening(false);
+      if (!text) return;
+
+      // Lớp 1: So khớp tức thì (0ms) các lệnh mở trang chức năng, đổi giao diện hoặc tìm người
+      const localMatch = matchInstantVoiceCommand(text, { isAdmin: isAdminUser, canViewEmployees });
+      if (localMatch.kind === 'navigate') {
+        toast.success(`Đã mở: ${localMatch.label}`);
+        navigate(localMatch.path);
+        return;
+      }
+      if (localMatch.kind === 'theme') {
+        setTheme(localMatch.mode);
+        toast.success(`Đã chuyển sang giao diện ${localMatch.mode === 'dark' ? 'Tối' : 'Sáng'}`);
+        return;
+      }
+      if (localMatch.kind === 'search') {
+        toast.info(`Tìm kiếm: "${localMatch.query}"`);
+        openSearchWithQuery(localMatch.query);
+        return;
+      }
+
+      // Lớp 2: Gửi AI phân tích câu phức tạp (xin nghỉ phép kèm ngày/lý do, tạo giải trình, hoặc tìm kiếm thông minh)
       setIsProcessingVoice(true);
-      toast.info(`Đã nghe: "${text}". Đang xử lý...`);
+      toast.info(`Đã nghe: "${text}". Đang phân tích...`);
 
       try {
         const res = await api.post('/chat/parse-voice', { text });
         const data = res.data;
-        
-        if (data.intent === 'leave_request') {
-          toast.success("Đã hiểu ý! Đang mở Form xin nghỉ...");
+
+        if (data.intent === 'navigate' && data.path) {
+          toast.success(`Đã mở: ${data.label || data.path}`);
+          navigate(data.path);
+        } else if (data.intent === 'leave_request') {
+          toast.success("Đã điền sẵn Form xin nghỉ phép từ giọng nói!");
           navigate('/leave', { state: { voiceData: data } });
+        } else if (data.intent === 'explanation_request') {
+          toast.success("Đã điền sẵn Form giải trình chấm công từ giọng nói!");
+          navigate('/leave?tab=my-explanation', { state: { voiceData: data } });
         } else {
-          toast.warning("Chưa hiểu rõ ý định của bạn. Vui lòng nói lại chi tiết hơn.");
+          // Lớp 3: Luôn mở bảng Tìm kiếm nhanh với từ khóa rút gọn thay vì báo lỗi không hiểu
+          const fallbackQuery = data.query || stripVoiceCommandPrefixes(text);
+          toast.info(`Kết quả tìm kiếm cho: "${fallbackQuery}"`);
+          openSearchWithQuery(fallbackQuery);
         }
       } catch (error: any) {
         console.error("Voice parse error", error);
-        if (error.response?.status === 429) {
-          const retryTime = error.response.data?.retryAfter || 36;
-          setCooldownVoice(retryTime);
-          toast.error(`Hệ thống đang quá tải. Vui lòng đợi ${retryTime} giây để thử lại.`);
-        } else {
-          toast.error("Có lỗi xảy ra khi xử lý giọng nói.");
-        }
+        // Kể cả khi AI quá tải 429 vẫn mở ngay bảng tìm kiếm chức năng/nhân viên cho người dùng
+        const fallbackQuery = stripVoiceCommandPrefixes(text);
+        openSearchWithQuery(fallbackQuery);
       } finally {
         setIsProcessingVoice(false);
       }
@@ -248,71 +293,72 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   };
 
   return (
-    <header className="h-16 fixed top-0 right-0 left-0 lg:left-64 bg-surface border-b border-border z-30 flex items-center justify-between px-4 lg:px-6 transition-all duration-300">
-      <div className="flex items-center gap-4 flex-1">
+    <header className="h-16 fixed top-0 right-0 left-0 lg:left-64 bg-surface border-b border-border z-30 flex items-center justify-between gap-4 lg:gap-6 px-4 lg:px-6 transition-all duration-300">
+      <div className="flex items-center gap-4 lg:gap-5 flex-1 min-w-0">
         <button 
           onClick={onToggleSidebar}
-          className="lg:hidden p-2 -ml-2 text-text-sec hover:text-text-primary hover:bg-surface-alt rounded-md"
+          className="lg:hidden p-2 -ml-2 text-text-sec hover:text-text-primary hover:bg-surface-alt rounded-md shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
         
         {/* Tiêu đề trang (Dynamic Breadcrumb) */}
-        <h1 className="text-lg font-bold hidden sm:block md:w-48 lg:w-64 shrink-0 truncate">
+        <h1 className="text-lg font-bold hidden sm:block max-w-[180px] lg:max-w-[220px] shrink-0 truncate">
           {getPageTitle()}
         </h1>
 
-        <div className="w-full max-w-sm hidden md:block relative">
-          <div className="flex gap-2 items-center">
-            <div className="relative group cursor-pointer flex-1" onClick={() => setIsCommandPaletteOpen(true)}>
-              <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-text-muted group-hover:text-brand-500 transition-colors">
-                <Search className="w-4 h-4" />
-              </div>
-              <input 
-                readOnly
-                type="text"
-                className="w-full h-9 pl-9 pr-14 text-sm bg-surface-alt border border-transparent rounded-md cursor-pointer group-hover:bg-surface group-hover:border-brand-500/30 transition-all focus:outline-none placeholder:text-text-muted"
-                placeholder="Tìm kiếm..." 
-              />
-              <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none">
-                <kbd className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono font-medium text-text-muted bg-surface border border-border rounded opacity-70 group-hover:opacity-100 transition-opacity">
-                  <span className="text-[12px]">⌘</span>K
-                </kbd>
-              </div>
+        <div className="hidden md:flex items-center gap-2.5 flex-1 min-w-0">
+          <div
+            className="relative group cursor-pointer flex-1 min-w-0"
+            onClick={() => openSearchWithQuery('')}
+          >
+            <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-text-muted group-hover:text-brand-500 transition-colors">
+              <Search className="w-4 h-4" />
             </div>
-            <button 
-              onClick={handleVoiceCommand}
-              disabled={isListening || isProcessingVoice || cooldownVoice > 0}
-              className={`h-9 w-9 flex items-center justify-center rounded-md border transition-all ${
-                cooldownVoice > 0 ? 'bg-red-50 text-red-500 border-red-200 cursor-not-allowed' :
-                isListening ? 'bg-red-50 text-red-500 border-red-200 animate-pulse' : 
-                isProcessingVoice ? 'bg-brand-50 text-brand-500 border-brand-200' :
-                'bg-surface-alt text-text-sec border-transparent hover:text-brand-500 hover:bg-surface hover:border-brand-500/30'
-              }`}
-              title={cooldownVoice > 0 ? `Vui lòng đợi ${cooldownVoice}s` : "Điều khiển bằng giọng nói"}
-            >
-              {cooldownVoice > 0 ? (
-                <span className="text-[10px] font-bold">{cooldownVoice}s</span>
-              ) : isProcessingVoice ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-            </button>
-            <a 
-              href="/hrms-extension.zip" 
-              download 
-              className="h-9 px-3 flex items-center justify-center gap-1.5 rounded-md bg-brand-500 text-white hover:bg-brand-600 transition-colors shadow-sm whitespace-nowrap"
-              title="Tải tiện ích (Extension) bảo mật cho trình duyệt"
-            >
-              <Download className="w-4 h-4" />
-              <span className="text-xs font-semibold hidden xl:block">Tải Extension</span>
-            </a>
+            <input 
+              readOnly
+              type="text"
+              className="w-full h-10 pl-10 pr-16 text-sm bg-surface-alt border border-border/60 rounded-lg cursor-pointer group-hover:bg-surface group-hover:border-brand-500/40 transition-all focus:outline-none placeholder:text-text-muted"
+              placeholder="Tìm kiếm nhanh chức năng, nhân viên, tài liệu..." 
+            />
+            <div className="absolute inset-y-0 right-0 flex items-center pr-2.5 pointer-events-none">
+              <kbd className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-medium text-text-muted bg-surface border border-border rounded-md opacity-80 group-hover:opacity-100 transition-opacity">
+                <span className="text-[12px]">⌘</span>K
+              </kbd>
+            </div>
           </div>
+          <button 
+            onClick={handleVoiceCommand}
+            disabled={isListening || isProcessingVoice || cooldownVoice > 0}
+            className={`h-10 w-10 shrink-0 flex items-center justify-center rounded-lg border transition-all ${
+              cooldownVoice > 0 ? 'bg-red-50 text-red-500 border-red-200 cursor-not-allowed' :
+              isListening ? 'bg-red-50 text-red-500 border-red-200 animate-pulse' : 
+              isProcessingVoice ? 'bg-brand-50 text-brand-500 border-brand-200' :
+              'bg-surface-alt text-text-sec border-border/60 hover:text-brand-500 hover:bg-surface hover:border-brand-500/40'
+            }`}
+            title={cooldownVoice > 0 ? `Vui lòng đợi ${cooldownVoice}s` : "Điều khiển bằng giọng nói"}
+          >
+            {cooldownVoice > 0 ? (
+              <span className="text-[10px] font-bold">{cooldownVoice}s</span>
+            ) : isProcessingVoice ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </button>
+          <a 
+            href="/hrms-extension.zip" 
+            download 
+            className="h-10 px-3.5 shrink-0 flex items-center justify-center gap-1.5 rounded-lg bg-brand-500 text-white hover:bg-brand-600 transition-colors shadow-sm whitespace-nowrap"
+            title="Tải tiện ích (Extension) bảo mật cho trình duyệt"
+          >
+            <Download className="w-4 h-4" />
+            <span className="text-xs font-semibold hidden xl:block">Tải Extension</span>
+          </a>
         </div>
       </div>
 
-      <div className="flex items-center gap-3 lg:gap-5">
+      <div className="flex items-center gap-3 lg:gap-5 shrink-0">
         <button 
           onClick={toggleLang}
           className="font-medium text-sm text-text-sec hover:text-brand-500 transition-colors"
@@ -339,7 +385,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
           </button>
 
           {showNotifDropdown && (
-            <div className="absolute right-0 mt-2 w-[400px] bg-surface border border-border rounded-lg shadow-lg z-50 animate-slide-up flex flex-col overflow-hidden">
+            <div className="absolute right-0 mt-2 w-[400px] max-w-[calc(100vw-2rem)] bg-surface border border-border rounded-lg shadow-lg z-50 animate-slide-up flex flex-col overflow-hidden">
               <div className="px-4 py-3 border-b border-border font-bold text-sm flex justify-between items-center bg-surface-alt/50">
                 <span>Thông báo mới ({notifications.filter(n => !n.read).length})</span>
                 {notifications.length > 0 && (
@@ -365,7 +411,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
                       onClick={() => {
                         setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, read: true } : n));
                         setShowNotifDropdown(false);
-                        navigate(notif.link);
+                        if (notif.link && /^https?:\/\//i.test(notif.link)) {
+                          window.open(notif.link, '_blank', 'noopener,noreferrer');
+                        } else if (notif.link) {
+                          navigate(notif.link);
+                        }
                       }}
                     >
                       <div className="flex-1 min-w-0">
@@ -418,7 +468,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
 
       <CommandPalette 
         isOpen={isCommandPaletteOpen} 
-        onClose={() => setIsCommandPaletteOpen(false)} 
+        initialQuery={voicePaletteQuery}
+        onClose={() => {
+          setIsCommandPaletteOpen(false);
+          setVoicePaletteQuery('');
+        }} 
       />
     </header>
   );

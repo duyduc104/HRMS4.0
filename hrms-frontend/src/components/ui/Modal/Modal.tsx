@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -16,7 +17,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
     sm: 'max-w-md',
     md: 'max-w-lg',
     lg: 'max-w-2xl',
-    xl: 'max-w-4xl'
+    xl: 'max-w-4xl',
   };
   const widthClass = sizeClasses[size] || 'max-w-lg';
 
@@ -27,7 +28,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
 
     if (isOpen) {
       document.addEventListener('keydown', handleEscape);
-      document.body.style.overflow = 'hidden'; // Prevent background scrolling
+      document.body.style.overflow = 'hidden';
     }
 
     return () => {
@@ -38,28 +39,33 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
 
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in">
-      <div 
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[999] p-4 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in"
+      onClick={onClose}
+    >
+      <div
         ref={modalRef}
+        onClick={(e) => e.stopPropagation()}
         className={`bg-surface w-full ${widthClass} rounded-xl shadow-2xl border border-border flex flex-col max-h-[90vh] animate-slide-up`}
         role="dialog"
         aria-modal="true"
       >
-        <div className="flex justify-between items-center p-4 border-b border-border">
-          <h2 className="text-lg font-semibold text-text-primary">{title}</h2>
-          <button 
+        <div className="flex justify-between items-center px-5 py-4 border-b border-border shrink-0">
+          <h2 className="text-lg font-semibold text-text-primary pr-2">{title}</h2>
+          <button
+            type="button"
             onClick={onClose}
-            className="p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors"
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors shrink-0"
+            title="Đóng"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
-        
-        <div className="p-4 overflow-y-auto">
-          {children}
-        </div>
+
+        <div className="p-5 overflow-y-auto">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

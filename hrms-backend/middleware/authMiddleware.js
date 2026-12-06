@@ -24,8 +24,11 @@ const authMiddleware = async (req, res, next) => {
       });
     }
 
+    const rolePriority = { admin: 1, hr_manager: 2, department_manager: 3, team_lead: 4, accountant: 5, employee: 6 };
     const dbRoles = (user.roles || []).map(r => r.name);
-    const effectiveRoles = dbRoles.length > 0 ? dbRoles : (decoded.roles || [decoded.role]);
+    const effectiveRoles = (dbRoles.length > 0 ? dbRoles : (decoded.roles || [decoded.role]))
+      .slice()
+      .sort((a, b) => (rolePriority[a] || 99) - (rolePriority[b] || 99));
 
     // Gắn thông tin user vào request (ưu tiên roles mới nhất từ DB)
     req.user = {

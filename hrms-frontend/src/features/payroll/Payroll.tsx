@@ -1,23 +1,36 @@
 import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { DollarSign, ArrowUpRight, ArrowDownRight, Printer, FileCheck, Download, Check, X } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { DollarSign, ArrowUpRight, ArrowDownRight, Printer, FileCheck, Download, Check, X, Landmark, RotateCcw, Lock, Eye } from 'lucide-react';
+import { io } from 'socket.io-client';
 import { Card, CardHeader, CardTitle, CardFooter } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
+import { Badge } from '../../components/ui/Badge/Badge';
 import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { toast } from '../../stores/useToastStore';
 import api from '../../services/api';
 import { leaveServices } from '../../services/leave';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { AdvanceRequest } from './AdvanceRequest';
+import { SepayWebhookSimulatorModal } from './SepayWebhookSimulatorModal';
 import { formatCurrency, formatTime, formatDate } from '../../utils/format';
 
 export function Payroll() {
-  const { user } = useAuthStore();
+  const { user, token } = useAuthStore();
+  const [searchParams] = useSearchParams();
   
   const currentYear = new Date().getFullYear();
   const currentMonth = String(new Date().getMonth() + 1).padStart(2, '0');
   const [selectedPeriod, setSelectedPeriod] = useState(`${currentMonth}/${currentYear}`);
-  const [activeTab, setActiveTab] = useState<'payroll' | 'advance' | 'explanations'>('payroll');
+  const initialPayrollTab = (searchParams.get('tab') === 'advance' ? 'advance' : searchParams.get('tab') === 'explanations' ? 'explanations' : 'payroll');
+  const [activeTab, setActiveTab] = useState<'payroll' | 'advance' | 'explanations'>(initialPayrollTab);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'advance' || t === 'explanations' || t === 'payroll') {
+      setActiveTab(t);
+    }
+  }, [searchParams]);
   
   const [pendingExplanations, setPendingExplanations] = useState<any[]>([]);
   const [explanationApproveModal, setExplanationApproveModal] = useState<any>(null);
@@ -30,6 +43,7 @@ export function Payroll() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [simulateRequest, setSimulateRequest] = useState<any>(null);
   const [isSimulating, setIsSimulating] = useState(false);
+  const [isWebhookSimulatorOpen, setIsWebhookSimulatorOpen] = useState(false);
   const [editAdvanceModal, setEditAdvanceModal] = useState<{ item: any; amount: string } | null>(null);
 
   const userRole = (user?.role || '').toLowerCase().replace(/\s+/g, '_');
@@ -37,7 +51,12 @@ export function Payroll() {
     (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
   );
   const allRoles = [...new Set([userRole, ...userRoles])];
+  const isAdmin = allRoles.includes('admin');
+  const isHR = allRoles.includes('hr_manager');
+  const isDeptManager = allRoles.includes('department_manager');
+  const isTeamLead = allRoles.includes('team_lead');
   const isAdminOrHR = allRoles.some(r => ['admin', 'hr_manager', 'accountant'].includes(r));
+  const canApproveExplanations = allRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead'].includes(r));
   const canManage = isAdminOrHR;
 
   const [explanationModal, setExplanationModal] = useState<{ date: string } | null>(null);
@@ -110,19 +129,37 @@ export function Payroll() {
   }, [selectedPeriod, user]);
 
   const fetchPendingExplanations = useCallback(async () => {
-    if (!isAdminOrHR) return;
+    if (!canApproveExplanations) return;
     try {
       const explanations = await leaveServices.getPendingExplanations();
       setPendingExplanations(explanations);
     } catch (err) {
       console.error(err);
     }
-  }, [user]);
+  }, [canApproveExplanations]);
 
   useEffect(() => {
     fetchPayroll();
     fetchPendingExplanations();
   }, [fetchPayroll, fetchPendingExplanations]);
+
+  // Lắng nghe sự kiện thanh toán lương realtime qua Socket.io (cập nhật ngay khi kế toán giả lập chuyển khoản)
+  useEffect(() => {
+    if (!token) return;
+    const backendUrl = import.meta.env.VITE_API_URL
+      ? import.meta.env.VITE_API_URL.replace('/api', '')
+      : 'http://localhost:5000';
+    const socket = io(backendUrl, { auth: { token } });
+
+    socket.on('payroll_payment_success', (data: any) => {
+      toast.success('Lương đã về tài khoản!', data?.message || 'Phiếu lương đã được thanh toán qua SePay.');
+      fetchPayroll();
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [token, fetchPayroll]);
 
 
   const calculateStats = () => {
@@ -178,8 +215,8 @@ export function Payroll() {
         toast.success('Thành công', 'Đã cập nhật ứng lương');
         fetchPayroll();
         setEditAdvanceModal(null);
-      } catch {
-        toast.error('Lỗi', 'Không thể cập nhật ứng lương');
+      } catch (err: any) {
+        toast.error('Lỗi', err?.response?.data?.message || 'Không thể cập nhật ứng lương');
       }
     } else {
       toast.error('Lỗi', 'Số tiền không hợp lệ');
@@ -242,7 +279,25 @@ export function Payroll() {
          badgeClass = 'bg-green-100 text-green-700 border border-green-200';
          label = 'Đã thanh toán';
       }
-      return <span className={`px-2 py-1 text-xs font-semibold rounded-md whitespace-nowrap inline-block ${badgeClass}`}>{label}</span>;
+      return (
+        <div className="flex flex-col items-start gap-0.5">
+          <span
+            className={`px-2 py-1 text-xs font-semibold rounded-md whitespace-nowrap inline-block ${badgeClass}`}
+            title={
+              item.status === 'Paid' && item.paymentDate
+                ? `Thanh toán lúc: ${new Date(item.paymentDate).toLocaleString('vi-VN')}${item.transactionRef ? ` • Mã GD: ${item.transactionRef}` : ''}`
+                : undefined
+            }
+          >
+            {label}
+          </span>
+          {item.status === 'Paid' && item.transactionRef && (
+            <span className="text-[10px] font-mono text-text-muted truncate max-w-[120px]" title={item.transactionRef}>
+              {item.transactionRef}
+            </span>
+          )}
+        </div>
+      );
     }},
     {
       accessor: 'actions',
@@ -252,6 +307,17 @@ export function Payroll() {
           {item.status === 'Approved' && canManage && (
             <Button variant="primary" size="sm" className="whitespace-nowrap flex-shrink-0" onClick={() => setSimulateRequest(item)}>
               Giải ngân
+            </Button>
+          )}
+          {item.status === 'Paid' && canManage && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap flex-shrink-0 text-amber-600 border-amber-300 hover:bg-amber-50"
+              onClick={() => handleResetSinglePaid(item.id)}
+              title="Khôi phục về Đã duyệt để test chuyển khoản lại"
+            >
+              <RotateCcw className="w-3.5 h-3.5 mr-1" /> Test lại
             </Button>
           )}
           <Button variant="ghost" size="sm" className="whitespace-nowrap flex-shrink-0" onClick={() => openDetails(item)}>
@@ -277,8 +343,8 @@ export function Payroll() {
       const res = await api.post('/payroll/calculate', payload);
       toast.success('Thành công', res.data.message);
       fetchPayroll();
-    } catch {
-      toast.error('Thất bại', 'Lỗi khi tính toán bảng lương');
+    } catch (err: any) {
+      toast.error('Thất bại', err?.response?.data?.message || 'Lỗi khi tính toán bảng lương');
     } finally {
       setCalculating(false);
     }
@@ -288,13 +354,17 @@ export function Payroll() {
     if (!simulateRequest) return;
     try {
       setIsSimulating(true);
-      await api.post('/sepay/webhook', {
+      const res = await api.post('/sepay/webhook', {
         isSimulation: true,
         transferType: 'out',
         transferAmount: simulateRequest.netSalary,
         content: `L${simulateRequest.id}`
       });
-      toast.success('Thành công', 'Đã mô phỏng thanh toán qua SePay');
+      if (res.data?.success === false) {
+        toast.warning('Không thể giải ngân', res.data.message || 'Giao dịch không hợp lệ');
+        return;
+      }
+      toast.success('Thành công', res.data?.message || 'Đã mô phỏng thanh toán qua SePay');
       setSimulateRequest(null);
       fetchPayroll();
     } catch {
@@ -317,8 +387,18 @@ export function Payroll() {
       const res = await api.post('/payroll/approve-all', payload);
       toast.success('Thành công', res.data.message);
       fetchPayroll();
-    } catch {
-      toast.error('Thất bại', 'Lỗi khi duyệt bảng lương');
+    } catch (err: any) {
+      toast.error('Thất bại', err?.response?.data?.message || 'Lỗi khi duyệt bảng lương');
+    }
+  };
+
+  const handleResetSinglePaid = async (payrollId: number) => {
+    try {
+      await api.post('/sepay/sandbox/reset', { payrollIds: [payrollId] });
+      toast.success('Đã khôi phục Sandbox', 'Phiếu lương đã chuyển về trạng thái Đã duyệt để test lại.');
+      fetchPayroll();
+    } catch (err: any) {
+      toast.error('Lỗi', err?.response?.data?.message || 'Không thể reset trạng thái phiếu lương');
     }
   };
 
@@ -335,17 +415,22 @@ export function Payroll() {
 
     try {
       setIsSimulating(true);
-      let count = 0;
-      for (const p of toSimulate) {
-        await api.post('/sepay/webhook', {
-          isSimulation: true,
-          transferType: 'out',
-          transferAmount: p.netSalary,
-          content: `L${p.id}`
-        });
-        count++;
+      const totalAmount = toSimulate.reduce((sum, p) => sum + Math.round(Number(p.netSalary || 0)), 0);
+      const batchContent = `Chi luong lo ${toSimulate.map(p => `L${p.id}`).join(' ')}`;
+      const res = await api.post('/sepay/webhook', {
+        isSimulation: true,
+        gateway: 'MBBank',
+        transferType: 'out',
+        transferAmount: totalAmount,
+        content: batchContent,
+        referenceCode: `BATCH${Date.now().toString().slice(-6)}`
+      });
+      if (res.data?.success === false) {
+        toast.warning('Không thể giải ngân', res.data.message || 'Không có phiếu đủ điều kiện');
+        return;
       }
-      toast.success('Thành công', `Đã mô phỏng thanh toán cho ${count} phiếu lương`);
+      const count = res.data?.processedItems?.length ?? toSimulate.length;
+      toast.success('Thành công', `Đã mô phỏng giải ngân thành công cho ${count} phiếu lương`);
       fetchPayroll();
     } catch {
       toast.error('Thất bại', 'Lỗi khi mô phỏng thanh toán hàng loạt');
@@ -354,27 +439,76 @@ export function Payroll() {
     }
   };
 
+  const toLocalDateTimeInput = (val?: string | null) => {
+    if (!val) return '';
+    const d = new Date(val);
+    if (isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const canActOnExplanation = useCallback((item: any) => {
+    if (typeof item?.canCurrentUserAct === 'boolean') return item.canCurrentUserAct;
+    if (!user || String(item?.employeeId) === String(user.id)) return false;
+    const empDept = (item?.employee?.department || '').trim();
+    const myDept = (user?.department || '').trim();
+    if (item?.status === 'Pending') return isTeamLead && Boolean(myDept) && empDept === myDept;
+    if (item?.status === 'Pending_Manager' || item?.status === 'Pending_HR') return isDeptManager && Boolean(myDept) && empDept === myDept;
+    if (item?.status === 'Pending_Admin') return isAdmin;
+    return false;
+  }, [user, isTeamLead, isDeptManager, isAdmin]);
+
+  const getExplanationButtonLabel = (item: any) => {
+    const status = typeof item === 'string' ? item : item?.status;
+    if (typeof item === 'object' && item?.isFallbackAction && isAdmin) return 'BGĐ duyệt thay';
+    if (status === 'Pending') return isDeptManager && !isTeamLead ? 'Duyệt hoàn tất (TP)' : 'Duyệt Cấp 1 (TN)';
+    if (status === 'Pending_Manager' || status === 'Pending_HR') return 'Duyệt hoàn tất (TP)';
+    if (status === 'Pending_Admin') return 'Phê duyệt (BGĐ)';
+    return 'Duyệt';
+  };
+
+  const explanationStatusBadge = (status: string) => {
+    switch (status) {
+      case 'Pending':
+        return <Badge variant="warning">Chờ Trưởng nhóm (Cấp 1)</Badge>;
+      case 'Pending_Manager':
+      case 'Pending_HR':
+        return <Badge variant="info">Chờ Trưởng phòng (Cấp 2)</Badge>;
+      case 'Pending_Admin':
+        return <Badge variant="pending">Chờ BGĐ duyệt</Badge>;
+      case 'Approved':
+        return <Badge variant="active">Đã duyệt hoàn tất</Badge>;
+      case 'Rejected':
+        return <Badge variant="danger">Đã từ chối</Badge>;
+      default:
+        return <Badge variant="default">{status}</Badge>;
+    }
+  };
+
   const handleApproveExplanation = async () => {
     try {
-      await leaveServices.approveExplanation(explanationApproveModal.id, {
+      const res = await leaveServices.approveExplanation(explanationApproveModal.id, {
         checkInTime: checkInTime || undefined,
         checkOutTime: checkOutTime || undefined
       });
-      toast.success('Đã duyệt đơn giải trình');
+      toast.success(res?.message || 'Đã duyệt đơn giải trình');
       setExplanationApproveModal(null);
       fetchPendingExplanations();
-    } catch {
-      toast.error('Lỗi khi duyệt giải trình');
+      fetchPayroll();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Lỗi khi duyệt giải trình');
     }
   };
 
   const handleRejectExplanation = async (id: number) => {
+    const reason = window.prompt('Nhập lý do từ chối giải trình (tùy chọn):');
+    if (reason === null) return;
     try {
-      await leaveServices.rejectExplanation(id);
+      await leaveServices.rejectExplanation(id, reason);
       toast.error('Đã từ chối đơn giải trình');
       fetchPendingExplanations();
-    } catch {
-      toast.error('Lỗi khi từ chối giải trình');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Lỗi khi từ chối giải trình');
     }
   };
 
@@ -387,25 +521,57 @@ export function Payroll() {
   };
 
   const pendingExplanationColumns: ColumnDef<any>[] = [
-    { accessor: 'employee', label: 'Nhân viên', render: (item) => <span className="font-medium">{item.employee?.fullName}</span> },
+    {
+      accessor: 'employee',
+      label: 'Nhân viên',
+      render: (item) => (
+        <div>
+          <span className="font-medium block">{item.employee?.fullName}</span>
+          <span className="text-xs text-text-muted">{item.employee?.department || 'Chưa phân phòng'} ({item.employee?.code})</span>
+        </div>
+      )
+    },
     { accessor: 'type', label: 'Loại', render: (item) => <span className="font-medium">{typeLabel(item.type)}</span> },
     { accessor: 'date', label: 'Ngày', render: (item) => <span>{formatDate(item.date)}</span> },
-    { accessor: 'reason', label: 'Lý do' },
     {
-      accessor: 'actions', label: 'Thao tác',
+      accessor: 'reason',
+      label: 'Lý do & Đề xuất giờ',
       render: (item) => (
+        <div>
+          <span>{item.reason}</span>
+          {(item.proposedCheckIn || item.proposedCheckOut) && (
+            <p className="text-xs text-brand-600 dark:text-brand-400 mt-0.5 font-mono">
+              Đề xuất: {item.proposedCheckIn ? formatTime(item.proposedCheckIn) : '--:--'} - {item.proposedCheckOut ? formatTime(item.proposedCheckOut) : '--:--'}
+            </p>
+          )}
+        </div>
+      )
+    },
+    { accessor: 'status', label: 'Cấp hiện tại', render: (item) => explanationStatusBadge(item.status) },
+    {
+      accessor: 'actions', label: 'Thao tác / Theo dõi',
+      render: (item) => canActOnExplanation(item) ? (
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" className="text-green-600 hover:bg-green-50" onClick={() => {
+          <Button variant="outline" size="sm" className="text-green-600 border-green-300 hover:bg-green-50 dark:hover:bg-green-950/30" onClick={() => {
             setExplanationApproveModal(item);
-            setCheckInTime('');
-            setCheckOutTime('');
+            setCheckInTime(toLocalDateTimeInput(item.proposedCheckIn));
+            setCheckOutTime(toLocalDateTimeInput(item.proposedCheckOut));
           }}>
-            <Check className="w-4 h-4 mr-1" /> Duyệt
+            <Check className="w-4 h-4 mr-1" /> {getExplanationButtonLabel(item)}
           </Button>
-          <Button variant="outline" size="sm" className="text-red-600 hover:bg-red-50" onClick={() => handleRejectExplanation(item.id)}>
+          <Button variant="outline" size="sm" className="text-red-600 border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30" onClick={() => handleRejectExplanation(item.id)}>
             <X className="w-4 h-4 mr-1" /> Từ chối
           </Button>
         </div>
+      ) : (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-surface-alt text-text-sec border border-border">
+          {item.isViewOnlyForBGD || isAdmin || isHR ? (
+            <Eye className="w-3.5 h-3.5 text-brand-500 flex-shrink-0" />
+          ) : (
+            <Lock className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+          )}
+          {item.waitingForLabel || 'Chỉ xem theo dõi'}
+        </span>
       )
     }
   ];
@@ -466,12 +632,12 @@ export function Payroll() {
           >
             Ứng lương
           </button>
-          {isAdminOrHR && (
+          {canApproveExplanations && (
             <button 
               onClick={() => setActiveTab('explanations')} 
               className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${activeTab === 'explanations' ? 'bg-surface shadow text-brand-600' : 'text-text-muted hover:text-text-primary'}`}
             >
-              Duyệt giải trình
+              Duyệt giải trình ({pendingExplanations.filter(canActOnExplanation).length})
             </button>
           )}
         </div>
@@ -482,7 +648,10 @@ export function Payroll() {
       ) : activeTab === 'explanations' ? (
         <Card className="animate-fade-in">
           <CardHeader>
-            <CardTitle>Giải trình chấm công cần duyệt ({pendingExplanations.length})</CardTitle>
+            <CardTitle>Giải trình & điều chỉnh chấm công ({pendingExplanations.filter(canActOnExplanation).length} đơn cần xử lý)</CardTitle>
+            <p className="text-xs text-text-muted mt-1">
+              Thứ tự bắt buộc: Trưởng nhóm duyệt (Cấp 1) → Trưởng phòng duyệt hoàn tất (Cấp 2). Ban Giám Đốc chỉ xem theo dõi (chỉ duyệt thay khi phòng ban khuyết Trưởng phòng).
+            </p>
           </CardHeader>
           <div className="p-0">
             <Table columns={pendingExplanationColumns} data={pendingExplanations} emptyState="Không có đơn giải trình chờ duyệt." pagination pageSize={10} />
@@ -490,7 +659,7 @@ export function Payroll() {
         </Card>
       ) : (
         <>
-          <div className="flex justify-end gap-2 items-center mb-4">
+          <div className="flex flex-wrap justify-end gap-2 items-center mb-4">
             <select 
               className="rounded-md border border-border bg-surface text-sm p-2 focus:ring-2 focus:ring-brand-500/30"
               value={selectedPeriod}
@@ -513,10 +682,18 @@ export function Payroll() {
                   <Download className="w-4 h-4 mr-2" />
                   Xuất Excel
                 </Button>
+                <Button
+                  size="sm"
+                  onClick={() => setIsWebhookSimulatorOpen(true)}
+                  className="bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  <Landmark className="w-4 h-4 mr-1.5" />
+                  Sandbox SePay / Ngân hàng
+                </Button>
                 {payrolls.some(p => p.status === 'Approved') && (
                   <Button size="sm" onClick={handleBulkSimulatePayment} disabled={isSimulating} className="bg-orange-500 hover:bg-orange-600 text-white">
-                    <DollarSign className="w-4 h-4 mr-2" />
-                    Giả lập Thanh toán
+                    <DollarSign className="w-4 h-4 mr-1.5" />
+                    Giải ngân nhanh tất cả
                   </Button>
                 )}
               </>
@@ -580,8 +757,18 @@ export function Payroll() {
                   <h2 className="text-xl font-bold text-brand-600">Phiếu lương tháng {selectedPeriod}</h2>
                   <p className="text-sm text-text-sec mt-1">Nhân viên: <span className="font-medium text-text-primary">{user?.fullName}</span></p>
                 </div>
-                <div className={`px-4 py-2 rounded-lg font-bold ${payrolls[0].status === 'Paid' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>
-                  {payrolls[0].status === 'Paid' ? 'Đã thanh toán' : 'Chờ duyệt'}
+                <div className={`px-4 py-2 rounded-lg font-bold ${
+                  payrolls[0].status === 'Paid'
+                    ? 'bg-green-100 text-green-700'
+                    : payrolls[0].status === 'Approved'
+                      ? 'bg-blue-100 text-blue-700'
+                      : 'bg-yellow-100 text-yellow-700'
+                }`}>
+                  {payrolls[0].status === 'Paid'
+                    ? 'Đã thanh toán'
+                    : payrolls[0].status === 'Approved'
+                      ? 'Đã duyệt'
+                      : 'Chờ duyệt'}
                 </div>
               </div>
               
@@ -796,7 +983,7 @@ export function Payroll() {
                 </div>
                 <div className="p-3 bg-brand-50 rounded-lg border border-brand-100">
                   <p className="text-xs text-brand-600">Tổng giờ làm</p>
-                  <p className="font-mono font-bold text-brand-700">{Number(selectedEmployeePayroll.overtimePay || 0).toFixed(2)} h</p>
+                  <p className="font-mono font-bold text-brand-700">{Number(selectedEmployeePayroll.workedHours || 0).toFixed(2)} h</p>
                 </div>
                 <div className="p-3 bg-surface-alt rounded-lg border border-border">
                   <p className="text-xs text-text-muted">Phụ cấp</p>
@@ -901,12 +1088,20 @@ export function Payroll() {
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 animate-fade-in p-4 backdrop-blur-sm">
           <div className="bg-white w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col border border-gray-200">
             {/* SePay Header */}
-            <div className="bg-[#0052CC] p-4 flex justify-between items-center text-white">
-              <div className="font-bold text-lg flex items-center gap-2">
+            <div className="bg-[#0052CC] px-4 py-3.5 flex justify-between items-center text-white">
+              <div className="font-bold text-base flex items-center gap-2">
                 <DollarSign className="w-5 h-5" />
                 <span>Cổng Thanh Toán SePay</span>
+                <span className="text-[11px] font-medium bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
               </div>
-              <div className="text-xs bg-white/20 px-2 py-1 rounded">Sandbox</div>
+              <button
+                type="button"
+                onClick={() => setSimulateRequest(null)}
+                className="p-1 rounded-lg hover:bg-white/20 text-white transition-colors"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             
             <div className="p-5 flex flex-col items-center">
@@ -914,19 +1109,19 @@ export function Payroll() {
               <div className="text-3xl font-extrabold text-[#0052CC] mb-4">{formatCurrency(simulateRequest.netSalary)}</div>
               
               {(() => {
-                const bName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
-                const bAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
-                
-                if (!bName || !bAcc) {
-                  return (
-                    <div className="w-full bg-red-50 p-4 border border-red-200 rounded-lg text-center mb-4 text-red-600 text-sm">
-                      Nhân viên chưa khai báo tài khoản ngân hàng. Vui lòng cập nhật hồ sơ!
-                    </div>
-                  );
-                }
+                const rawBankName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
+                const rawBankAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
+                const isDemoBank = !rawBankName || !rawBankAcc;
+                const bName = rawBankName || 'MBBank';
+                const bAcc = rawBankAcc || '0000123456789';
 
                 return (
                   <>
+                    {isDemoBank && (
+                      <div className="w-full bg-amber-50 px-3 py-2 border border-amber-200 rounded-lg text-center mb-3 text-amber-800 text-xs">
+                        Nhân viên chưa khai báo STK — tự động dùng <strong>STK Demo Sandbox ({bName})</strong> để hiển thị mã VietQR mẫu.
+                      </div>
+                    )}
                     <div className="w-full bg-gray-50 p-3 rounded-lg border border-gray-200 shadow-sm mb-4">
                       <div className="flex justify-between items-center mb-2">
                         <span className="text-gray-500 text-xs uppercase tracking-wider">Người nhận:</span>
@@ -942,9 +1137,9 @@ export function Payroll() {
                       </div>
                     </div>
                     
-                    <div className="p-1 border-2 border-dashed border-blue-200 rounded-xl bg-white mb-6 hover:border-blue-400 transition-colors w-48 h-48 flex items-center justify-center">
+                    <div className="p-1 border-2 border-dashed border-blue-200 rounded-xl bg-white mb-5 hover:border-blue-400 transition-colors w-44 h-44 flex items-center justify-center">
                       <img 
-                        src={`https://img.vietqr.io/image/${bName}-${bAcc}-compact2.png?amount=${simulateRequest.netSalary}&addInfo=L${simulateRequest.id}&accountName=${encodeURIComponent(simulateRequest.employee?.fullName || '')}`} 
+                        src={`https://img.vietqr.io/image/${bName}-${bAcc}-compact2.png?amount=${Math.round(Number(simulateRequest.netSalary || 0))}&addInfo=L${simulateRequest.id}&accountName=${encodeURIComponent(simulateRequest.employee?.fullName || 'NHAN VIEN DEMO')}`} 
                         alt="VietQR" 
                         className="w-full h-full object-contain"
                       />
@@ -954,8 +1149,8 @@ export function Payroll() {
               })()}
 
               {/* Simulation Actions */}
-              <div className="w-full space-y-2 mt-2">
-                <div className="text-xs text-center text-gray-400 mb-3 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
+              <div className="w-full space-y-2 mt-1">
+                <div className="text-xs text-center text-gray-400 mb-2 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
                 <Button 
                   className="w-full bg-green-600 hover:bg-green-700 text-white shadow-sm" 
                   onClick={handleSimulatePayment} 
@@ -972,13 +1167,6 @@ export function Payroll() {
                 >
                   <span className="w-4 h-4 mr-2 text-xl font-bold flex items-center justify-center leading-none">&times;</span> Lỗi giao dịch
                 </Button>
-                <Button 
-                  className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-300"
-                  variant="ghost" 
-                  onClick={() => setSimulateRequest(null)}
-                >
-                  Hủy bỏ
-                </Button>
               </div>
             </div>
           </div>
@@ -986,21 +1174,37 @@ export function Payroll() {
         document.body
       )}
 
+      <SepayWebhookSimulatorModal
+        isOpen={isWebhookSimulatorOpen}
+        onClose={() => setIsWebhookSimulatorOpen(false)}
+        payrolls={payrolls}
+        selectedPeriod={selectedPeriod}
+        onRefreshPayrolls={fetchPayroll}
+      />
+
       {/* Edit Advance Modal */}
       {editAdvanceModal && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 animate-fade-in p-4">
-          <div className="bg-surface w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col">
-            <div className="p-4 border-b border-border bg-brand-50 flex justify-between items-center">
-              <h3 className="font-bold text-lg text-brand-700">Cập nhật Ứng lương</h3>
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm animate-fade-in p-4">
+          <div className="bg-surface w-full max-w-sm rounded-xl shadow-2xl border border-border overflow-hidden flex flex-col">
+            <div className="px-4 py-3.5 border-b border-border bg-brand-50 dark:bg-brand-950/40 flex justify-between items-center">
+              <h3 className="font-bold text-base text-brand-700 dark:text-brand-300">Cập nhật Ứng lương</h3>
+              <button
+                type="button"
+                onClick={() => setEditAdvanceModal(null)}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors"
+                title="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <div className="p-4">
-              <p className="text-sm text-text-sec mb-2">Nhân viên: <strong>{editAdvanceModal.item.employee?.fullName}</strong></p>
+              <p className="text-sm text-text-sec mb-2">Nhân viên: <strong className="text-text-primary">{editAdvanceModal.item.employee?.fullName}</strong></p>
               <label className="block text-sm font-medium text-text-primary mb-1">Số tiền (VNĐ):</label>
               <input 
                 type="text" 
                 value={editAdvanceModal.amount} 
                 onChange={(e) => setEditAdvanceModal({ ...editAdvanceModal, amount: e.target.value })}
-                className="w-full border border-border rounded p-2 focus:ring focus:ring-brand-500/30 text-lg font-mono"
+                className="w-full bg-surface text-text-primary border border-border rounded-lg p-2.5 focus:ring-2 focus:ring-brand-500/30 text-lg font-mono"
               />
             </div>
             <div className="p-4 border-t border-border flex justify-end gap-3 bg-surface-alt">
@@ -1016,45 +1220,55 @@ export function Payroll() {
       )}
 
       {explanationApproveModal && createPortal(
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] animate-fade-in">
-          <div className="bg-surface p-6 rounded-xl w-[400px] shadow-lg">
-            <h2 className="text-xl font-bold mb-4">Duyệt giải trình chấm công</h2>
-            <div className="space-y-4 mb-6">
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <div className="bg-surface rounded-xl w-full max-w-md shadow-2xl border border-border overflow-hidden">
+            <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+              <h2 className="text-lg font-bold text-text-primary">Duyệt giải trình chấm công</h2>
+              <button
+                type="button"
+                onClick={() => setExplanationApproveModal(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-alt transition-colors"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
               <div>
                 <p className="text-sm font-medium text-text-sec mb-1">Nhân viên</p>
-                <p className="font-semibold">{explanationApproveModal.employee?.fullName}</p>
+                <p className="font-semibold text-text-primary">{explanationApproveModal.employee?.fullName}</p>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-sm font-medium text-text-sec mb-1">Loại</p>
-                  <p className="font-semibold">{typeLabel(explanationApproveModal.type)}</p>
+                  <p className="font-semibold text-text-primary">{typeLabel(explanationApproveModal.type)}</p>
                 </div>
                 <div>
                   <p className="text-sm font-medium text-text-sec mb-1">Ngày</p>
-                  <p className="font-semibold">{formatDate(explanationApproveModal.date)}</p>
+                  <p className="font-semibold text-text-primary">{formatDate(explanationApproveModal.date)}</p>
                 </div>
               </div>
               <div>
                 <p className="text-sm font-medium text-text-sec mb-1">Lý do</p>
-                <p className="text-sm p-3 bg-surface-alt rounded-lg border border-border">{explanationApproveModal.reason}</p>
+                <p className="text-sm p-3 bg-surface-alt rounded-lg border border-border text-text-primary">{explanationApproveModal.reason}</p>
               </div>
               
               <div className="border-t border-border pt-4">
-                <p className="text-sm font-medium mb-3">Điền giờ check-in / check-out (Tuỳ chọn)</p>
+                <p className="text-sm font-medium text-text-primary mb-3">Điền giờ check-in / check-out (Tuỳ chọn)</p>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs text-text-sec mb-1">Giờ vào</label>
-                    <input type="datetime-local" className="w-full p-2 border border-border rounded focus:ring-2 focus:ring-brand-500/30" value={checkInTime} onChange={(e: any) => setCheckInTime(e.target.value)} />
+                    <input type="datetime-local" className="w-full p-2 bg-surface text-text-primary border border-border rounded-lg text-xs focus:ring-2 focus:ring-brand-500/30" value={checkInTime} onChange={(e: any) => setCheckInTime(e.target.value)} />
                   </div>
                   <div>
                     <label className="block text-xs text-text-sec mb-1">Giờ ra</label>
-                    <input type="datetime-local" className="w-full p-2 border border-border rounded focus:ring-2 focus:ring-brand-500/30" value={checkOutTime} onChange={(e: any) => setCheckOutTime(e.target.value)} />
+                    <input type="datetime-local" className="w-full p-2 bg-surface text-text-primary border border-border rounded-lg text-xs focus:ring-2 focus:ring-brand-500/30" value={checkOutTime} onChange={(e: any) => setCheckOutTime(e.target.value)} />
                   </div>
                 </div>
               </div>
             </div>
             
-            <div className="flex justify-end gap-2">
+            <div className="px-5 py-4 border-t border-border bg-surface-alt flex justify-end gap-2">
               <Button variant="outline" onClick={() => setExplanationApproveModal(null)}>Hủy</Button>
               <Button variant="primary" onClick={handleApproveExplanation}>Xác nhận Duyệt</Button>
             </div>

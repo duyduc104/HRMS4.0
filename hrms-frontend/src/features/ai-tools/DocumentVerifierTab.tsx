@@ -55,6 +55,10 @@ export function DocumentVerifierTab() {
         toast.error('Vui lòng chọn file hình ảnh (JPG, PNG)');
         return;
       }
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error('Kích thước ảnh tối đa là 5MB');
+        return;
+      }
       setSelectedFile(file);
       setResult(null);
       
@@ -97,25 +101,25 @@ export function DocumentVerifierTab() {
 
   const getVerdictColor = (verdict: string) => {
     switch (verdict) {
-      case 'HỢP LỆ': return 'text-green-600 bg-green-50 border-green-200';
-      case 'NGHI NGỜ': return 'text-yellow-600 bg-yellow-50 border-yellow-200';
-      case 'GIẢ MẠO': return 'text-red-600 bg-red-50 border-red-200';
-      default: return 'text-gray-600 bg-gray-50 border-gray-200';
+      case 'HỢP LỆ': return 'text-green-600 bg-green-50 border-green-200 dark:bg-green-950/40 dark:border-green-800 dark:text-green-400';
+      case 'NGHI NGỜ': return 'text-yellow-600 bg-yellow-50 border-yellow-200 dark:bg-yellow-950/40 dark:border-yellow-800 dark:text-yellow-400';
+      case 'GIẢ MẠO': return 'text-red-600 bg-red-50 border-red-200 dark:bg-red-950/40 dark:border-red-800 dark:text-red-400';
+      default: return 'text-text-sec bg-surface-alt border-border';
     }
   };
 
   const getVerdictIcon = (verdict: string) => {
     switch (verdict) {
-      case 'HỢP LỆ': return <CheckCircle className="w-8 h-8 text-green-600" />;
-      case 'NGHI NGỜ': return <AlertTriangle className="w-8 h-8 text-yellow-600" />;
-      case 'GIẢ MẠO': return <ShieldAlert className="w-8 h-8 text-red-600" />;
-      default: return <FileText className="w-8 h-8 text-gray-600" />;
+      case 'HỢP LỆ': return <CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" />;
+      case 'NGHI NGỜ': return <AlertTriangle className="w-8 h-8 text-yellow-600 dark:text-yellow-400" />;
+      case 'GIẢ MẠO': return <ShieldAlert className="w-8 h-8 text-red-600 dark:text-red-400" />;
+      default: return <FileText className="w-8 h-8 text-text-sec" />;
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-6 rounded-xl border border-border shadow-sm">
+      <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
         <h3 className="text-h4 font-bold text-text-primary mb-2 flex items-center gap-2">
           <FileSearch className="w-5 h-5 text-brand-500" />
           Kiểm tra & Bóc tách Giấy tờ (AI OCR)
@@ -129,7 +133,7 @@ export function DocumentVerifierTab() {
           <div className="flex-1">
             {!imagePreview ? (
               <div 
-                className="border-2 border-dashed border-border rounded-xl p-8 text-center hover:bg-surface transition-colors cursor-pointer"
+                className="border-2 border-dashed border-border rounded-xl p-8 text-center hover:bg-surface-alt transition-colors cursor-pointer"
                 onDragOver={handleDragOver}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
@@ -140,7 +144,7 @@ export function DocumentVerifierTab() {
                 <Button size="sm" variant="outline" type="button">Chọn file</Button>
               </div>
             ) : (
-              <div className="relative border rounded-xl overflow-hidden bg-gray-50 flex items-center justify-center h-[300px]">
+              <div className="relative border border-border rounded-xl overflow-hidden bg-surface-alt flex items-center justify-center h-[300px]">
                 <img 
                   src={imagePreview} 
                   alt="Preview" 
@@ -193,7 +197,7 @@ export function DocumentVerifierTab() {
                 )}
               </div>
             ) : (
-              <div className="h-full border border-border rounded-xl p-6 bg-white shadow-sm overflow-y-auto max-h-[500px]">
+              <div className="h-full border border-border rounded-xl p-6 bg-surface shadow-sm overflow-y-auto max-h-[500px]">
                 <h4 className="font-bold text-text-primary mb-4 border-b border-border pb-2">Kết quả phân tích</h4>
                 
                 <div className={`flex items-center gap-4 p-4 rounded-lg border mb-6 ${getVerdictColor(result.verdict)}`}>
@@ -207,7 +211,7 @@ export function DocumentVerifierTab() {
                 <div className="space-y-4">
                   <div>
                     <h5 className="text-sm font-bold text-text-primary mb-1">Loại giấy tờ:</h5>
-                    <p className="text-text-sec text-sm bg-surface p-2 rounded">{result.documentType || 'Không xác định'}</p>
+                    <p className="text-text-sec text-sm bg-surface-alt p-2 rounded">{result.documentType || 'Không xác định'}</p>
                   </div>
 
                   <div>
@@ -220,7 +224,7 @@ export function DocumentVerifierTab() {
                           {result.extractedInfo && Object.entries(result.extractedInfo).length > 0 ? (
                             Object.entries(result.extractedInfo).map(([key, value], idx) => (
                               <tr key={idx} className="border-b border-border last:border-0">
-                                <th className="py-2 px-3 bg-gray-50 font-medium text-text-primary w-1/3">{key}</th>
+                                <th className="py-2 px-3 bg-surface-alt font-medium text-text-primary w-1/3">{key}</th>
                                 <td className="py-2 px-3 text-text-sec break-words">{String(value)}</td>
                               </tr>
                             ))

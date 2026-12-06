@@ -119,7 +119,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
       <div className="bg-white dark:bg-gray-900 rounded-xl shadow-xl w-full max-w-6xl h-[85vh] flex flex-col md:flex-row overflow-hidden">
         
         {/* Left Column: Document Details & Content Preview */}
-        <div className="w-full md:w-1/2 h-full flex flex-col border-r dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50">
+        <div className="w-full md:w-1/2 h-1/2 md:h-full flex flex-col border-b md:border-b-0 md:border-r dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50">
           <div className="flex justify-between items-center p-4 border-b dark:border-gray-800 bg-white dark:bg-gray-900">
             <h2 className="text-xl font-semibold text-gray-900 dark:text-white truncate pr-4">
               {document.title}
@@ -143,7 +143,21 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
           </div>
 
           <div className="flex-1 flex flex-col overflow-hidden bg-gray-100 dark:bg-gray-800/50">
-            {document.mimeType?.includes('pdf') || document.mimeType?.includes('image') || document.fileName.toLowerCase().endsWith('.pdf') ? (
+            {document.mimeType?.includes('image') ? (
+              previewBlobUrl ? (
+                <div className="flex-1 overflow-auto flex items-center justify-center p-4">
+                  <img
+                    src={previewBlobUrl}
+                    alt={document.title}
+                    className="max-w-full max-h-full object-contain rounded shadow-sm"
+                  />
+                </div>
+              ) : (
+                <div className="flex-1 flex items-center justify-center text-sm text-gray-400 italic">
+                  Đang tải ảnh xem trước an toàn...
+                </div>
+              )
+            ) : document.mimeType?.includes('pdf') || document.fileName.toLowerCase().endsWith('.pdf') ? (
               previewBlobUrl ? (
                 <iframe 
                   src={previewBlobUrl} 
@@ -170,7 +184,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
         </div>
 
         {/* Right Column: AI Chat */}
-        <div className="w-full md:w-1/2 h-full flex flex-col bg-white dark:bg-gray-900">
+        <div className="w-full md:w-1/2 h-1/2 md:h-full flex flex-col bg-white dark:bg-gray-900">
           <div className="flex justify-between items-center p-4 border-b dark:border-gray-800">
             <h2 className="text-lg font-medium text-gray-900 dark:text-white flex items-center">
               <Bot className="w-5 h-5 mr-2 text-blue-500" /> Trợ lý AI Hỏi Đáp

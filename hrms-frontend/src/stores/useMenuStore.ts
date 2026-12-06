@@ -21,11 +21,12 @@ interface MenuStore {
   loading: boolean;
   loaded: boolean;
   fetchMenus: () => Promise<void>;
+  resetMenus: () => void;
 }
 
 // Zustand Store quan ly danh sach Navigation Menu dong hien thi tren Sidebar
 
-export const useMenuStore = create<MenuStore>((set, get) => ({
+export const useMenuStore = create<MenuStore>((set) => ({
   menuGroups: [],
   loading: false,
   loaded: false,
@@ -40,5 +41,7 @@ export const useMenuStore = create<MenuStore>((set, get) => ({
       console.error('[useMenuStore] Không thể tải danh mục menu:', err);
       set({ loading: false });
     }
-  }
+  },
+
+  resetMenus: () => set({ menuGroups: [], loaded: false, loading: false })
 }));

@@ -23,14 +23,20 @@ exports.uploadChunk = (req, res) => {
       return res.status(400).json({ message: 'Thiếu dữ liệu chunk.' });
     }
 
+    const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeChunkIdx = parseInt(chunkIndex, 10);
+    if (!safeFileId || isNaN(safeChunkIdx) || safeChunkIdx < 0) {
+      return res.status(400).json({ message: 'Tham số fileId hoặc chunkIndex không hợp lệ.' });
+    }
+
     // Tao thu muc rieng cho tung file (neu nhieu nguoi cung up)
-    const fileDir = path.join(TEMP_DIR, fileId);
+    const fileDir = path.join(TEMP_DIR, safeFileId);
     if (!fs.existsSync(fileDir)) {
       fs.mkdirSync(fileDir, { recursive: true });
     }
 
     // Di chuyen file chunk vao dung thu muc
-    const chunkPath = path.join(fileDir, `${chunkIndex}`);
+    const chunkPath = path.join(fileDir, `${safeChunkIdx}`);
     fs.renameSync(chunk.path, chunkPath);
 
     res.json({ message: `Đã tải lên chunk ${chunkIndex}` });
@@ -49,13 +55,19 @@ exports.mergeChunks = async (req, res) => {
       return res.status(400).json({ message: 'Thiếu tham số để ghép file.' });
     }
 
-    const fileDir = path.join(TEMP_DIR, fileId);
-    const safeFileName = `${Date.now()}-${fileName.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+    const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const total = parseInt(totalChunks, 10);
+    if (!safeFileId || isNaN(total) || total <= 0) {
+      return res.status(400).json({ message: 'Tham số ghép file không hợp lệ.' });
+    }
+
+    const fileDir = path.join(TEMP_DIR, safeFileId);
+    const safeFileName = `${Date.now()}-${path.basename(fileName).replace(/[^a-zA-Z0-9.-]/g, '_')}`;
     const finalFilePath = path.join(ATTACH_DIR, safeFileName);
     
     const writeStream = fs.createWriteStream(finalFilePath);
 
-    for (let i = 0; i < totalChunks; i++) {
+    for (let i = 0; i < total; i++) {
       const chunkPath = path.join(fileDir, `${i}`);
       
       if (!fs.existsSync(chunkPath)) {
@@ -70,11 +82,15 @@ exports.mergeChunks = async (req, res) => {
       fs.unlinkSync(chunkPath);
     }
 
-    writeStream.end();
+    await new Promise((resolve, reject) => {
+      writeStream.on('finish', resolve);
+      writeStream.on('error', reject);
+      writeStream.end();
+    });
 
     // Xoa thu muc tam
     if (fs.existsSync(fileDir)) {
-      fs.rmdirSync(fileDir);
+      fs.rmSync(fileDir, { recursive: true, force: true });
     }
 
     // Tra ve ket qua duong dan an toan (de gui nodemailer)

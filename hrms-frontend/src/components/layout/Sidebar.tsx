@@ -52,9 +52,11 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const { menuGroups, fetchMenus } = useMenuStore();
 
   useEffect(() => {
-    fetchSettings();
-    fetchMenus();
-  }, [fetchSettings, fetchMenus]);
+    if (user?.id) {
+      fetchSettings();
+      fetchMenus();
+    }
+  }, [user?.id, fetchSettings, fetchMenus]);
 
   return (
     <>
@@ -124,7 +126,11 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         {/* Footer */}
         <div className="px-4 py-4 border-t border-border shrink-0">
-          <div className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-surface-alt transition-colors cursor-pointer">
+          <NavLink
+            to="/profile"
+            onClick={onClose}
+            className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-surface-alt transition-colors cursor-pointer"
+          >
             <div className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-sm">
               {(user?.fullName || user?.name || user?.email || 'U').charAt(0).toUpperCase()}
             </div>
@@ -132,9 +138,9 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
               <p className="text-xs font-semibold text-text-primary truncate">
                 {user?.fullName || user?.name || user?.email}
               </p>
-              <p className="text-[10px] text-text-muted capitalize">{user?.role?.replace('_', ' ')}</p>
+              <p className="text-[10px] text-text-muted capitalize">{user?.role?.replace(/_/g, ' ')}</p>
             </div>
-          </div>
+          </NavLink>
         </div>
       </aside>
     </>

@@ -48,7 +48,7 @@ export function EmployeeList() {
     department: 'Engineering',
     role: 'employee',
     position: '',
-    joinDate: new Date().toISOString().split('T')[0],
+    joinDate: new Date().toLocaleDateString('en-CA'),
     bankName: '',
     bankAccount: '',
     baseSalary: 15000000
@@ -89,7 +89,7 @@ export function EmployeeList() {
       await api.post('/employees', formData);
       toast.success('Thêm nhân viên thành công!');
       setShowAddModal(false);
-      setFormData({ fullName: '', username: '', password: '', code: '', email: '', department: 'Engineering', role: 'employee', position: '', joinDate: new Date().toISOString().split('T')[0], bankName: '', bankAccount: '', baseSalary: 15000000 });
+      setFormData({ fullName: '', username: '', password: '', code: '', email: '', department: 'Engineering', role: 'employee', position: '', joinDate: new Date().toLocaleDateString('en-CA'), bankName: '', bankAccount: '', baseSalary: 15000000 });
       loadEmployees();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Có lỗi xảy ra khi thêm nhân viên');
@@ -98,12 +98,40 @@ export function EmployeeList() {
     }
   };
 
-  const allNormalized = employees.map((e: any) => ({
-    ...e,
-    name: e.fullName || e.name,
-    status: e.status || 'active',
-    role: e.role || (e.roles && e.roles[0]?.name) || 'employee'
-  }));
+  const rolePriority: Record<string, number> = {
+    admin: 1,
+    hr_manager: 2,
+    department_manager: 3,
+    team_lead: 4,
+    accountant: 5,
+    employee: 6
+  };
+
+  const roleDisplayLabel = (roleKey: string, position?: string) => {
+    const map: Record<string, string> = {
+      admin: 'Admin / Ban Giám Đốc',
+      hr_manager: 'Quản lý HR',
+      department_manager: 'Trưởng phòng',
+      team_lead: 'Trưởng nhóm',
+      accountant: 'Kế toán',
+      employee: 'Nhân viên'
+    };
+    return position || map[roleKey] || roleKey;
+  };
+
+  const allNormalized = employees.map((e: any) => {
+    const sortedRoles = [...(e.roles || [])]
+      .map((r: any) => (typeof r === 'string' ? r : r.name))
+      .filter(Boolean)
+      .sort((a: string, b: string) => (rolePriority[a] || 99) - (rolePriority[b] || 99));
+    const topRole = e.role || sortedRoles[0] || 'employee';
+    return {
+      ...e,
+      name: e.fullName || e.name,
+      status: e.status || 'active',
+      role: roleDisplayLabel(topRole, e.position)
+    };
+  });
 
   const totalEmployees = allNormalized.length;
   const activeEmployees = allNormalized.filter(e => e.status === 'active').length;
@@ -135,9 +163,19 @@ export function EmployeeList() {
       accessor: 'status',
       label: 'Trạng thái',
       render: (item) => {
-        const variants = { active: 'active', probation: 'pending', resigned: 'inactive' } as const;
-        const labels = { active: 'Chính thức', probation: 'Thử việc', resigned: 'Đã nghỉ' };
-        return <Badge variant={variants[item.status]}>{labels[item.status]}</Badge>;
+        const variants: Record<string, 'active' | 'pending' | 'inactive'> = {
+          active: 'active',
+          probation: 'pending',
+          resigned: 'inactive',
+          inactive: 'inactive'
+        };
+        const labels: Record<string, string> = {
+          active: 'Chính thức',
+          probation: 'Thử việc',
+          resigned: 'Đã nghỉ',
+          inactive: 'Tạm ngưng'
+        };
+        return <Badge variant={variants[item.status] || 'inactive'}>{labels[item.status] || item.status}</Badge>;
       }
     },
     {
@@ -160,12 +198,14 @@ export function EmployeeList() {
           <h1 className="text-h2 font-bold mb-1">Nhân viên</h1>
           <p className="text-text-sec">Quản lý danh sách nhân sự trong công ty.</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="primary" size="sm" onClick={() => setShowAddModal(true)}>
-            <Plus className="w-4 h-4 mr-2" />
-            Thêm nhân viên
-          </Button>
-        </div>
+        {canAddEmployee && (
+          <div className="flex gap-2">
+            <Button variant="primary" size="sm" onClick={() => setShowAddModal(true)}>
+              <Plus className="w-4 h-4 mr-2" />
+              Thêm nhân viên
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -275,6 +315,7 @@ export function EmployeeList() {
                     {/* Chỉ Admin hoặc HR mới thấy và chọn được các role phù hợp */}
                     {(isAdmin || isHR) && (
                       <>
+                        <option value="team_lead">Trưởng nhóm (Team Lead)</option>
                         <option value="department_manager">Trưởng phòng (Dept. Manager)</option>
                         <option value="hr_manager">Quản lý HR (HR Manager)</option>
                         <option value="accountant">Kế toán (Accountant)</option>

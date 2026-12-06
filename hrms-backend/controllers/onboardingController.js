@@ -12,6 +12,9 @@ class OnboardingController {
 
       let record = await OnboardingRecord.findOne({ where: { employeeId } });
       if (record) {
+        if (record.status === 'Approved') {
+          return res.status(400).json({ message: 'Hồ sơ Onboarding của bạn đã được phê duyệt, không thể nộp lại.' });
+        }
         await record.update({ dob, phone, idCardNumber, address, idCardFrontUrl, idCardBackUrl, bankName, bankAccountNumber, bankAccountName, status: 'Pending' });
       } else {
         record = await OnboardingRecord.create({ employeeId, dob, phone, idCardNumber, address, idCardFrontUrl, idCardBackUrl, bankName, bankAccountNumber, bankAccountName });
@@ -57,6 +60,9 @@ class OnboardingController {
     try {
       const { id } = req.params;
       const { status, note } = req.body; // status: 'Approved' | 'Rejected'
+      if (!['Approved', 'Rejected'].includes(status)) {
+        return res.status(400).json({ message: 'Trạng thái duyệt không hợp lệ (chỉ chấp nhận Approved hoặc Rejected)' });
+      }
       
       const record = await OnboardingRecord.findByPk(id, {
         include: [{ model: Employee, as: 'employee' }]

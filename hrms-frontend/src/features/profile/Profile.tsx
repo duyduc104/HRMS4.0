@@ -128,7 +128,19 @@ export function Profile() {
                 </div>
               </div>
               <h2 className="text-xl font-bold">{fullName || user?.fullName || user?.name}</h2>
-              <p className="text-text-sec mb-4">{user?.role === 'admin' ? 'Quản trị viên' : 'Nhân viên'}</p>
+              <p className="text-text-sec mb-4">
+                {user?.role === 'admin'
+                  ? 'Quản trị viên'
+                  : user?.role === 'hr_manager'
+                    ? 'Quản lý Nhân sự'
+                    : user?.role === 'department_manager'
+                      ? 'Trưởng phòng'
+                      : user?.role === 'team_lead'
+                        ? 'Trưởng nhóm'
+                        : user?.role === 'accountant'
+                          ? 'Kế toán'
+                          : 'Nhân viên'}
+              </p>
               <div className="w-full flex justify-center gap-2">
                 <span className="px-3 py-1 bg-green-50 text-green-600 rounded-full text-xs font-medium">Đang hoạt động</span>
               </div>
@@ -169,29 +181,37 @@ export function Profile() {
             <CardBody>
               {isUpdatingFace ? (
                 <div className="flex flex-col items-center py-6 bg-surface-alt rounded-lg">
-                  <div className="w-full text-center mt-2 relative mb-4">
-                    {!isModelsLoaded ? (
-                      <p className="text-sm text-yellow-500 mb-2">Đang tải mô hình AI...</p>
-                    ) : !isVideoReady ? (
-                      <p className="text-sm text-yellow-500 mb-2 animate-pulse">Đang khởi tạo Camera...</p>
-                    ) : (
-                      <p className="text-sm text-green-500 mb-2 animate-pulse">✅ Đã sẵn sàng. Đưa mặt vào khung hình.</p>
-                    )}
-                    <div className="w-64 h-64 mx-auto bg-black rounded-full overflow-hidden border-4 border-brand-500 shadow-[0_0_30px_rgba(99,102,241,0.5)] relative">
-                      <video 
-                        ref={videoRef} 
-                        autoPlay 
-                        playsInline 
-                        muted 
-                        className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]" 
-                      />
-                      {isModelsLoaded && (
-                        <div className="absolute top-0 left-0 w-full h-1.5 bg-brand-400 shadow-[0_0_15px_3px_rgba(99,102,241,0.8)] opacity-70"
-                            style={{ animation: 'scan 2s linear infinite' }}>
-                        </div>
+                  {!isFaceOtpSent ? (
+                    <div className="w-full text-center mt-2 relative mb-4">
+                      {!isModelsLoaded ? (
+                        <p className="text-sm text-yellow-500 mb-2">Đang tải mô hình AI...</p>
+                      ) : !isVideoReady ? (
+                        <p className="text-sm text-yellow-500 mb-2 animate-pulse">Đang khởi tạo Camera...</p>
+                      ) : (
+                        <p className="text-sm text-green-500 mb-2 animate-pulse">✅ Đã sẵn sàng. Đưa mặt vào khung hình.</p>
                       )}
+                      <div className="w-64 h-64 mx-auto bg-black rounded-full overflow-hidden border-4 border-brand-500 shadow-[0_0_30px_rgba(99,102,241,0.5)] relative">
+                        <video 
+                          ref={videoRef} 
+                          autoPlay 
+                          playsInline 
+                          muted 
+                          className="absolute inset-0 w-full h-full object-cover transform scale-x-[-1]" 
+                        />
+                        {isModelsLoaded && (
+                          <div className="absolute top-0 left-0 w-full h-1.5 bg-brand-400 shadow-[0_0_15px_3px_rgba(99,102,241,0.8)] opacity-70"
+                              style={{ animation: 'scan 2s linear infinite' }}>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="text-center mb-3 px-4">
+                      <p className="text-sm font-semibold text-green-600 dark:text-green-400">
+                        ✅ Đã ghi nhận khuôn mặt! Vui lòng nhập mã OTP vừa gửi qua Telegram để hoàn tất.
+                      </p>
+                    </div>
+                  )}
                   
                   
                   <div className="flex gap-3 mt-4">
@@ -319,6 +339,10 @@ export function Profile() {
               <div className="flex justify-end pt-2">
                 <Button variant="primary" className="bg-[#0088cc] hover:bg-[#0077b3] text-white border-none" onClick={() => {
                   const botUsername = import.meta.env.VITE_TELEGRAM_BOT_USERNAME;
+                  if (!botUsername) {
+                    toast.error('Chưa cấu hình', 'Hệ thống chưa cấu hình VITE_TELEGRAM_BOT_USERNAME.');
+                    return;
+                  }
                   window.open(`https://t.me/${botUsername}`, '_blank');
                 }}>
                   <MessageCircle className="w-4 h-4 mr-2" /> Mở Telegram

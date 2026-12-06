@@ -6,19 +6,23 @@ import { Badge } from '../../components/ui/Badge/Badge';
 import { Modal } from '../../components/ui/Modal/Modal';
 import { toast } from '../../stores/useToastStore';
 import { useMenuStore } from '../../stores/useMenuStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 import api from '../../services/api';
 
 const AVAILABLE_ICONS = [
   'LayoutDashboard', 'BookOpen', 'MessageSquare', 'Rocket', 
   'CalendarDays', 'Users', 'CalendarClock', 'FileText', 
-  'Target', 'Wallet', 'Settings', 'Shield'
+  'Target', 'Wallet', 'Settings', 'Shield', 'Bot'
 ];
+
+const AVAILABLE_ROLES = ['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee'];
 
 const AVAILABLE_GROUPS = ['OVERVIEW', 'WORKFORCE', 'TIME & LEAVE', 'FINANCE', 'ADMIN'];
 
 export function MenuManagementTab() {
   const [allMenus, setAllMenus] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const { settings } = useSettingsStore();
 
   // Modal 1: Create New Menu Item
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -30,7 +34,7 @@ export function MenuManagementTab() {
     icon: 'FileText',
     group: 'OVERVIEW',
     order: 1,
-    allowedRoles: ['admin', 'hr_manager', 'department_manager', 'employee'],
+    allowedRoles: ['admin', 'hr_manager', 'department_manager', 'accountant', 'employee'],
     featureKey: '',
     isVisible: true
   });
@@ -114,7 +118,7 @@ export function MenuManagementTab() {
         icon: 'FileText',
         group: 'OVERVIEW',
         order: 1,
-        allowedRoles: ['admin', 'hr_manager', 'department_manager', 'employee'],
+        allowedRoles: ['admin', 'hr_manager', 'department_manager', 'accountant', 'employee'],
         featureKey: '',
         isVisible: true
       });
@@ -255,7 +259,18 @@ export function MenuManagementTab() {
                             </td>
 
                             <td className="px-4 py-3 text-xs font-mono text-text-muted">
-                              {item.featureKey ? <Badge variant="info">{item.featureKey}</Badge> : '—'}
+                              {item.featureKey ? (
+                                <div className="flex flex-col items-start gap-1">
+                                  <Badge variant={settings[item.featureKey] === 'false' ? 'danger' : 'info'}>
+                                    {item.featureKey}
+                                  </Badge>
+                                  {settings[item.featureKey] === 'false' && (
+                                    <span className="font-sans text-[11px] text-red-500 font-medium">
+                                      Đang tắt ở tab Phân hệ
+                                    </span>
+                                  )}
+                                </div>
+                              ) : '—'}
                             </td>
 
                             <td className="px-4 py-3 text-center font-bold text-xs">
@@ -397,7 +412,7 @@ export function MenuManagementTab() {
             <div>
               <label className="text-xs font-bold text-text-sec uppercase mb-2 block">Roles được phép xem:</label>
               <div className="flex flex-wrap gap-2">
-                {['admin', 'hr_manager', 'department_manager', 'employee'].map(r => {
+                {AVAILABLE_ROLES.map(r => {
                   const isChecked = createForm.allowedRoles.includes(r);
                   return (
                     <button
@@ -506,7 +521,7 @@ export function MenuManagementTab() {
             <div>
               <label className="text-xs font-bold text-text-sec uppercase mb-2 block">Roles được phép xem:</label>
               <div className="flex flex-wrap gap-2">
-                {['admin', 'hr_manager', 'department_manager', 'employee'].map(r => {
+                {AVAILABLE_ROLES.map(r => {
                   const isChecked = editForm.allowedRoles.includes(r);
                   return (
                     <button

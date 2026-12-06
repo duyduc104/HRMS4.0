@@ -23,6 +23,9 @@ export default {
         bg:      'var(--bg)',
         border:  'var(--border)',
         text:    { primary: 'var(--text-primary)', sec: 'var(--text-sec)', muted: 'var(--text-muted)' },
+        danger:  '#ef4444',
+        warning: '#f59e0b',
+        active:  '#10b981',
       },
       fontFamily: {
         sans: ['"Be Vietnam Pro"', '"Inter"', 'system-ui', 'sans-serif'],

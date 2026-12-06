@@ -7,13 +7,16 @@
 
 const { Op } = require('sequelize');
 const { Employee, ScheduledEvent, Attendance } = require('../models');
+const { getVietnamDate } = require('../utils/dateUtils');
 
 // Ham nay dung de quet du lieu cham cong cua danh sach email nguoi tham gia, canh bao neu di muon >= 3 lan trong thang
 async function checkAttendeeLateStatus(emailsStr) {
-  const now = new Date();
-  const month = now.getMonth() + 1;
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
-  const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0];
+  const todayVN = getVietnamDate();
+  const [yearStr, monthStr] = todayVN.split('-');
+  const month = Number(monthStr);
+  const lastDay = new Date(Number(yearStr), month, 0).getDate();
+  const startOfMonth = `${yearStr}-${monthStr}-01`;
+  const endOfMonth = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`;
   
   const emailList = emailsStr.split(',').map(e => e.trim()).filter(Boolean);
   const employees = await Employee.findAll({
@@ -183,7 +186,9 @@ exports.updateEvent = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy sự kiện' });
     }
 
-    if (req.user.role !== 'admin' && event.creatorId !== req.user.id) {
+    const userRoles = req.user.roles || (req.user.role ? [req.user.role] : []);
+    const isAdminOrHR = userRoles.includes('admin') || userRoles.includes('hr_manager') || req.user.role === 'admin' || req.user.role === 'hr_manager';
+    if (!isAdminOrHR && event.creatorId !== req.user.id) {
       return res.status(403).json({ message: 'Không có quyền sửa sự kiện này' });
     }
 
@@ -221,8 +226,8 @@ exports.deleteEvent = async (req, res) => {
     }
 
     const userRoles = req.user.roles || (req.user.role ? [req.user.role] : []);
-    const isAdmin = userRoles.includes('admin') || req.user.role === 'admin';
-    if (!isAdmin && event.creatorId !== req.user.id) {
+    const isAdminOrHR = userRoles.includes('admin') || userRoles.includes('hr_manager') || req.user.role === 'admin' || req.user.role === 'hr_manager';
+    if (!isAdminOrHR && event.creatorId !== req.user.id) {
       return res.status(403).json({ message: 'Không có quyền xóa sự kiện này' });
     }
 

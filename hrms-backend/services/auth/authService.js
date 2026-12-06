@@ -178,7 +178,10 @@ class AuthService {
    * Helper xử lý chung sau khi xác thực thành công (tạo token, notify, force logout)
    */
   static async _handleLoginSuccess(user, requiresExt, io, isFaceLogin = false, image = null) {
-    const userRoles = user.roles && user.roles.length > 0 ? user.roles.map(r => r.name) : [ROLES.EMPLOYEE];
+    const rolePriority = { admin: 1, hr_manager: 2, department_manager: 3, team_lead: 4, accountant: 5, employee: 6 };
+    const userRoles = (user.roles && user.roles.length > 0 ? user.roles.map(r => r.name) : [ROLES.EMPLOYEE])
+      .slice()
+      .sort((a, b) => (rolePriority[a] || 99) - (rolePriority[b] || 99));
     const primaryRole = userRoles[0];
     const loginTime = Date.now();
 
@@ -204,6 +207,7 @@ class AuthService {
         username: user.username,
         email: user.email,
         fullName: user.fullName,
+        department: user.department || '',
         role: primaryRole,
         roles: userRoles,
         requiresExtension: requiresExt

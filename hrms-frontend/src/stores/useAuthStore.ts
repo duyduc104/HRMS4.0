@@ -7,7 +7,8 @@ export interface User {
   fullName?: string;
   username?: string;
   email: string;
-  role: 'admin' | 'hr_manager' | 'employee';
+  department?: string;
+  role: 'admin' | 'hr_manager' | 'department_manager' | 'team_lead' | 'accountant' | 'employee';
   roles?: string[];
   avatar?: string;
   requiresExtension?: boolean;
@@ -58,6 +59,14 @@ export const useAuthStore = create<AuthStore>()(
       // Ham nay dung de xoa sach phien dang nhap va ban tin hieu logout sang Chrome Extension
       logout: () => {
         sessionStorage.removeItem('hrms_session_login_time');
+        sessionStorage.removeItem('hrms_chat_history');
+        try {
+          Object.keys(sessionStorage).forEach((k) => {
+            if (k.startsWith('hrms_doc_ai_') || k.startsWith('hrms_chat_history_')) {
+              sessionStorage.removeItem(k);
+            }
+          });
+        } catch {}
         set({ token: null, user: null, isAuthenticated: false, permissions: [] });
         // Ban su kien ra window de Extension tu dong logout
         window.postMessage({ type: 'HRMS_SYNC_LOGOUT' }, '*');

@@ -170,7 +170,7 @@ class AdvanceRequestController {
         (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
       );
       const allRoles = [...new Set([userRole, ...userRoles])];
-      const hasApprovalPermission = allRoles.some(r => ['admin', 'accountant'].includes(r));
+      const hasApprovalPermission = allRoles.some(r => ['admin', 'hr_manager', 'accountant'].includes(r));
 
       if (!hasApprovalPermission) {
         return res.status(403).json({ 

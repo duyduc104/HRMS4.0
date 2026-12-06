@@ -7,9 +7,10 @@ const router = express.Router();
 
 function getRoleDescription(name) {
   const desc = {
-    'admin': 'Toàn quyền hệ thống, bảo mật, cấu hình, duyệt cấp cao.',
-    'hr_manager': 'Quản lý nhân sự, hồ sơ, nghỉ phép cấp 2, báo cáo.',
-    'department_manager': 'Duyệt đơn nghỉ cấp 1, quản lý chấm công và KPI phòng ban.',
+    'admin': 'Ban Giám Đốc / Quản trị hệ thống: theo dõi toàn cục, cấu hình bảo mật, duyệt dự phòng khi khuyết quản lý phòng.',
+    'hr_manager': 'Quản lý nhân sự, hồ sơ, chính sách & báo cáo toàn công ty.',
+    'department_manager': 'Trưởng phòng: Phê duyệt hoàn tất đơn nghỉ phép & giải trình (Cấp 2), quản lý chấm công phòng ban.',
+    'team_lead': 'Trưởng nhóm: Xét duyệt bước đầu đơn nghỉ phép & giải trình (Cấp 1) của nhân viên cùng phòng ban.',
     'accountant': 'Quản lý định mức lương, tính lương tháng, duyệt & giải ngân tạm ứng.',
     'employee': 'Chấm công, xem phiếu lương, xin nghỉ phép, tạm ứng.'
   };
@@ -18,11 +19,12 @@ function getRoleDescription(name) {
 
 function getRoleDisplayName(name) {
   const display = {
-    'admin': 'Admin',
+    'admin': 'Admin (Ban Giám Đốc)',
     'hr_manager': 'HR Manager',
-    'department_manager': 'Department Manager',
-    'accountant': 'Accountant',
-    'employee': 'Employee'
+    'department_manager': 'Department Manager (Trưởng phòng)',
+    'team_lead': 'Team Lead (Trưởng nhóm)',
+    'accountant': 'Accountant (Kế toán)',
+    'employee': 'Employee (Nhân viên)'
   };
   return display[name] || name;
 }
@@ -57,7 +59,7 @@ router.get('/', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (re
     });
     
     // Sort logic to match expected UI order
-    const sortOrder = { 'admin': 1, 'hr_manager': 2, 'department_manager': 3, 'accountant': 4, 'employee': 5 };
+    const sortOrder = { 'admin': 1, 'hr_manager': 2, 'department_manager': 3, 'team_lead': 4, 'accountant': 5, 'employee': 6 };
     roleStats.sort((a, b) => (sortOrder[a.name] || 99) - (sortOrder[b.name] || 99));
 
     res.json(roleStats);
@@ -74,6 +76,11 @@ router.put('/assign', authMiddleware, roleMiddleware('admin'), async (req, res) 
     
     if (!employeeId || !roleNames || !Array.isArray(roleNames)) {
       return res.status(400).json({ message: 'Dữ liệu đầu vào không hợp lệ' });
+    }
+
+    // Chặn Admin tự tước quyền admin của chính mình gây khóa tài khoản
+    if (String(employeeId) === String(req.user.id) && !roleNames.includes('admin')) {
+      return res.status(400).json({ message: 'Bạn không thể tự gỡ quyền Admin khỏi tài khoản của chính mình.' });
     }
 
     const employee = await Employee.findByPk(employeeId);

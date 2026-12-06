@@ -103,12 +103,20 @@ class FaceBiometricSubsystem {
  */
 class GeofenceSubsystem {
   static async validateLocation(user, latitude, longitude) {
-    if (user.allowRemoteAttendance) {
-      return { exempted: true };
+    // 1. Kiểm tra cài đặt toàn cục: Cho phép chấm công Remote toàn công ty (áp dụng cho CẢ Check-in VÀ Check-out)
+    const gpsReqSetting = await Setting.findByPk('REQUIRE_GPS_ATTENDANCE');
+    const rawVal = gpsReqSetting ? String(gpsReqSetting.value).trim().toLowerCase() : 'true';
+    if (rawVal === 'false' || rawVal === '0') {
+      return { exempted: true, reason: 'GLOBAL_REMOTE_MODE' };
     }
 
-    if (!latitude || !longitude) {
-      throw { status: 403, message: 'Vui lòng cấp quyền truy cập Vị trí (GPS) để chấm công!' };
+    // 2. Kiểm tra quyền chấm công từ xa riêng lẻ của từng nhân viên
+    if (user.allowRemoteAttendance) {
+      return { exempted: true, reason: 'USER_REMOTE_EXEMPT' };
+    }
+
+    if (latitude === undefined || latitude === null || longitude === undefined || longitude === null) {
+      throw { status: 400, message: 'Vui lòng cấp quyền truy cập Vị trí (GPS) để chấm công!' };
     }
 
     // Lấy cài đặt toạ độ văn phòng từ DB (nếu có) hoặc fallback mặc định
@@ -125,7 +133,7 @@ class GeofenceSubsystem {
 
     if (distance > allowedRadius) {
       throw {
-        status: 403,
+        status: 400,
         message: `Bạn đang ở cách công ty ${Math.round(distance)}m. Vui lòng di chuyển vào khu vực văn phòng! (Cho phép: ${allowedRadius}m)`
       };
     }
@@ -144,6 +152,24 @@ class ExtensionMonitorSubsystem {
     const isAdmin = userRoles.includes('admin');
     if (isAdmin) {
       return { exempted: true };
+    }
+
+    // Kiểm tra cấu hình yêu cầu/miễn trừ Extension theo từng nhân viên và vai trò
+    const { EmployeeExtensionRequirement, RoleExtensionRequirement, Role } = require('../../models');
+    const empReq = await EmployeeExtensionRequirement.findOne({ where: { employeeId: userId } });
+    if (empReq && empReq.isRequired === false) {
+      return { exempted: true };
+    }
+    if (!empReq && userRoles.length > 0) {
+      const roles = await Role.findAll({ where: { name: userRoles }, attributes: ['id'] });
+      if (roles.length > 0) {
+        const roleReqs = await RoleExtensionRequirement.findAll({
+          where: { roleId: roles.map(r => r.id) }
+        });
+        if (roleReqs.length > 0 && roleReqs.some(r => r.isRequired === false)) {
+          return { exempted: true };
+        }
+      }
     }
 
     const OFFLINE_THRESHOLD = 5 * 60 * 1000; // 5 phút
@@ -201,10 +227,13 @@ class AttendanceNotifierSubsystem {
 
   static async evaluateAndSendWarnings(userId, now, io) {
     try {
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1;
-      const startDate = new Date(currentYear, currentMonth - 1, 1).toISOString().split('T')[0];
-      const endDate = new Date(currentYear, currentMonth, 0).toISOString().split('T')[0];
+      const todayStrLocal = getVietnamDate(now);
+      const [currentYearStr, currentMonthStr] = todayStrLocal.split('-');
+      const currentYear = Number(currentYearStr);
+      const currentMonth = Number(currentMonthStr);
+      const lastDay = new Date(currentYear, currentMonth, 0).getDate();
+      const startDate = `${currentYearStr}-${currentMonthStr}-01`;
+      const endDate = `${currentYearStr}-${currentMonthStr}-${String(lastDay).padStart(2, '0')}`;
 
       const monthStats = await Attendance.findAll({
         where: {
@@ -217,7 +246,6 @@ class AttendanceNotifierSubsystem {
 
       const lateCount = monthStats.filter(r => r.status === 'Late').length;
       const absentCount = monthStats.filter(r => r.status === 'Absent').length;
-      const todayStrLocal = getVietnamDate();
       const missingCheckoutCount = monthStats.filter(r => r.checkInTime && !r.checkOutTime && r.date < todayStrLocal).length;
 
       if (lateCount >= 3 || absentCount >= 5 || missingCheckoutCount >= 3) {
@@ -282,7 +310,7 @@ class AttendanceFacade {
     }
 
     // Bước 3: Kiểm tra định vị GPS Geofencing
-    await GeofenceSubsystem.validateLocation(user, latitude, longitude);
+    const geoResult = await GeofenceSubsystem.validateLocation(user, latitude, longitude);
 
     // Bước 4: Kiểm tra trạng thái hoạt động của Extension
     await ExtensionMonitorSubsystem.validateExtensionActive(userId, userRoles);
@@ -304,22 +332,43 @@ class AttendanceFacade {
       };
     }
 
-    // Bước 6: Xác định trạng thái đi làm (đến sau 8:30 tính là Late)
+    // Bước 6: Xác định trạng thái đi làm theo giờ cấu hình hệ thống (WORK_START_TIME + LATE_GRACE_MINUTES)
+    const [startTimeSetting, graceSetting] = await Promise.all([
+      Setting.findByPk('WORK_START_TIME'),
+      Setting.findByPk('LATE_GRACE_MINUTES')
+    ]);
+    const workStartStr = (startTimeSetting && startTimeSetting.value) ? startTimeSetting.value : '08:30';
+    const graceMinutes = graceSetting ? (parseInt(graceSetting.value, 10) || 0) : 0;
+    const [cfgHour, cfgMin] = workStartStr.split(':').map(v => parseInt(v, 10) || 0);
+    const deadlineTotalMinutes = cfgHour * 60 + cfgMin + graceMinutes;
+
     const now = new Date();
-    const checkInHour = now.getHours();
-    const checkInMinute = now.getMinutes();
+    const vnTimeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(now);
+    const checkInHour = parseInt(vnTimeParts.find(p => p.type === 'hour')?.value || '0', 10);
+    const checkInMinute = parseInt(vnTimeParts.find(p => p.type === 'minute')?.value || '0', 10);
+    const actualTotalMinutes = checkInHour * 60 + checkInMinute;
+
     let status = 'Present';
-    if (checkInHour > 8 || (checkInHour === 8 && checkInMinute > 30)) {
+    if (actualTotalMinutes > deadlineTotalMinutes) {
       status = 'Late';
     }
 
     // Bước 7: Lưu bản ghi chấm công vào CSDL
+    const checkInNote = geoResult?.exempted
+      ? 'Chấm công từ xa (Remote - Face ID)'
+      : 'Chấm công tại văn phòng (Face ID + GPS)';
+
     const attendance = await Attendance.create({
       employeeId: userId,
       date: today,
       checkInTime: now,
       status: status,
-      notes: 'Chấm công bằng nhận diện khuôn mặt',
+      notes: checkInNote,
     });
 
     console.log(`[Attendance] ✅ Check-in successful for ${user.fullName} at ${now.toLocaleTimeString()}`);

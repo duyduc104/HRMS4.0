@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { useAuthStore } from './useAuthStore';
+import { useSettingsStore } from './useSettingsStore';
 import { toast } from './useToastStore';
 
 // Hook trung tam lang nghe cac su kien Realtime Socket.io va dieu phoi thong bao toan ung dung
@@ -107,6 +108,11 @@ export function useGlobalSocket() {
       console.log('[GlobalSocket] Connected to server');
     });
 
+    // CẬP NHẬT CẤU HÌNH HỆ THỐNG REALTIME (GPS Remote, Ca làm việc, ...)
+    socket.on('settings_updated', () => {
+      useSettingsStore.getState().fetchSettings();
+    });
+
     // LEAVE REQUESTS
     socket.on('new_leave_request', (data: any) => {
       window.dispatchEvent(new CustomEvent('add_notification', { detail: { type: 'leave', title: data.title, message: data.message, link: '/leave?tab=approval' } }));
@@ -120,7 +126,7 @@ export function useGlobalSocket() {
 
     // EXPLANATIONS
     socket.on('new_explanation_request', (data: any) => {
-      window.dispatchEvent(new CustomEvent('add_notification', { detail: { type: 'explanation', title: data.title, message: data.message, link: '/leave?tab=approval-expl' } }));
+      window.dispatchEvent(new CustomEvent('add_notification', { detail: { type: 'explanation', title: data.title, message: data.message, link: '/leave?tab=explanation-approval' } }));
       window.dispatchEvent(new CustomEvent('hrms_explanation_updated'));
     });
 
@@ -159,6 +165,11 @@ export function useGlobalSocket() {
       toast.info('📬 GIẢI TRÌNH MỚI', 
         `${data.employeeName} vừa nộp một giải trình vi phạm cần duyệt!`);
       window.dispatchEvent(new CustomEvent('new_violation_submitted', { detail: data }));
+    });
+
+    // KẾT QUẢ DUYỆT GIẢI TRÌNH VI PHẠM BẢO MẬT (MỞ KHÓA REALTIME)
+    socket.on('violation_reviewed', (data: any) => {
+      window.dispatchEvent(new CustomEvent('violation_reviewed', { detail: data }));
     });
 
     // AI PHÁT HIỆN BẤT THƯỜNG ACCESS LOG → cảnh báo Admin
@@ -201,6 +212,12 @@ export function useGlobalSocket() {
 
     // ĐĂNG NHẬP TRÙNG TÀI KHOẢN
     socket.on('force_logout', (data: any) => {
+      // Bỏ qua nếu sự kiện nhắm tới một tài khoản nhân viên khác
+      const currentUserId = useAuthStore.getState().user?.id;
+      if (data?.employeeId && currentUserId && String(data.employeeId) !== String(currentUserId)) {
+        return;
+      }
+
       // Đọc loginTime từ sessionStorage (riêng biệt theo từng cửa sổ trình duyệt, giữ nguyên khi F5)
       const currentLoginTime = parseInt(sessionStorage.getItem('hrms_session_login_time') || '0', 10);
       const newLoginTime = data?.loginTime || Date.now();

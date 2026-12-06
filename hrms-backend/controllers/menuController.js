@@ -3,27 +3,27 @@ const { MenuItem, Setting } = require('../models');
 // Danh sách Menu mặc định khởi tạo ban đầu
 const DEFAULT_MENUS = [
   // Nhóm OVERVIEW
-  { key: 'dashboard', title: 'Tổng quan', path: '/', icon: 'LayoutDashboard', group: 'OVERVIEW', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: null, isVisible: true },
-  { key: 'policies', title: 'Chính sách & Tài liệu', path: '/policies', icon: 'BookOpen', group: 'OVERVIEW', order: 2, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_POLICIES', isVisible: true },
-  { key: 'chat', title: 'Mạng nội bộ (Chat)', path: '/chat', icon: 'MessageSquare', group: 'OVERVIEW', order: 3, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_CHAT', isVisible: true },
-  { key: 'onboarding', title: 'Onboarding', path: '/onboarding', icon: 'Rocket', group: 'OVERVIEW', order: 4, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_ONBOARDING', isVisible: true },
-  { key: 'events', title: 'Lịch & Sự kiện', path: '/events', icon: 'CalendarDays', group: 'OVERVIEW', order: 5, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_EVENTS', isVisible: true },
-  { key: 'ai_tools', title: 'Công cụ AI', path: '/ai-tools', icon: 'Bot', group: 'OVERVIEW', order: 6, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: null, isVisible: true },
-  { key: 'documents', title: 'Kho Tài liệu', path: '/documents', icon: 'FileText', group: 'OVERVIEW', order: 7, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: null, isVisible: true },
+  { key: 'dashboard', title: 'Tổng quan', path: '/', icon: 'LayoutDashboard', group: 'OVERVIEW', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: null, isVisible: true },
+  { key: 'policies', title: 'Chính sách & Tài liệu', path: '/policies', icon: 'BookOpen', group: 'OVERVIEW', order: 2, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_POLICIES', isVisible: true },
+  { key: 'chat', title: 'Mạng nội bộ (Chat)', path: '/chat', icon: 'MessageSquare', group: 'OVERVIEW', order: 3, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_CHAT', isVisible: true },
+  { key: 'onboarding', title: 'Onboarding', path: '/onboarding', icon: 'Rocket', group: 'OVERVIEW', order: 4, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_ONBOARDING', isVisible: true },
+  { key: 'events', title: 'Lịch & Sự kiện', path: '/events', icon: 'CalendarDays', group: 'OVERVIEW', order: 5, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_EVENTS', isVisible: true },
+  { key: 'ai_tools', title: 'Công cụ AI', path: '/ai-tools', icon: 'Bot', group: 'OVERVIEW', order: 6, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: null, isVisible: true },
+  { key: 'documents', title: 'Kho Tài liệu', path: '/documents', icon: 'FileText', group: 'OVERVIEW', order: 7, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: null, isVisible: true },
 
   // Nhóm WORKFORCE
-  { key: 'employees', title: 'Nhân viên', path: '/employees', icon: 'Users', group: 'WORKFORCE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager']), featureKey: 'ENABLE_EMPLOYEES', isVisible: true },
+  { key: 'employees', title: 'Nhân viên', path: '/employees', icon: 'Users', group: 'WORKFORCE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant']), featureKey: 'ENABLE_EMPLOYEES', isVisible: true },
 
   // Nhóm TIME & LEAVE
-  { key: 'attendance', title: 'Chấm công', path: '/attendance', icon: 'CalendarClock', group: 'TIME & LEAVE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_ATTENDANCE', isVisible: true },
-  { key: 'leave', title: 'Nghỉ phép', path: '/leave', icon: 'FileText', group: 'TIME & LEAVE', order: 2, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_LEAVE', isVisible: true },
+  { key: 'attendance', title: 'Chấm công', path: '/attendance', icon: 'CalendarClock', group: 'TIME & LEAVE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_ATTENDANCE', isVisible: true },
+  { key: 'leave', title: 'Nghỉ phép', path: '/leave', icon: 'FileText', group: 'TIME & LEAVE', order: 2, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_LEAVE', isVisible: true },
 
   // Nhóm FINANCE
-  { key: 'payroll', title: 'Payroll', path: '/payroll', icon: 'Wallet', group: 'FINANCE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'employee']), featureKey: 'ENABLE_PAYROLL', isVisible: true },
+  { key: 'payroll', title: 'Bảng lương', path: '/payroll', icon: 'Wallet', group: 'FINANCE', order: 1, allowedRoles: JSON.stringify(['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee']), featureKey: 'ENABLE_PAYROLL', isVisible: true },
 
   // Nhóm ADMIN
-  { key: 'settings', title: 'Settings', path: '/settings', icon: 'Settings', group: 'ADMIN', order: 1, allowedRoles: JSON.stringify(['admin']), featureKey: null, isVisible: true },
-  { key: 'security', title: 'Security & Logs', path: '/security', icon: 'Shield', group: 'ADMIN', order: 2, allowedRoles: JSON.stringify(['admin']), featureKey: null, isVisible: true },
+  { key: 'settings', title: 'Cài đặt', path: '/settings', icon: 'Settings', group: 'ADMIN', order: 1, allowedRoles: JSON.stringify(['admin']), featureKey: null, isVisible: true },
+  { key: 'security', title: 'Bảo mật & Nhật ký', path: '/security', icon: 'Shield', group: 'ADMIN', order: 2, allowedRoles: JSON.stringify(['admin']), featureKey: null, isVisible: true },
 ];
 
 // Controller quan ly danh muc Navigation Menu dong va phan quyen hien thi Sidebar
@@ -44,12 +44,40 @@ exports.seedDefaultMenus = async () => {
       }
       console.log('✅ Đã tự động seed danh mục Navigation Menu mặc định vào Database.');
     } else {
-      // Dam bao item nao moi (nhu policies) chua co trong DB se duoc tu dong chen them
+      // Dam bao item nao moi (nhu policies) chua co trong DB se duoc tu dong chen them va cap nhat role accountant cho DB cu
       for (const item of DEFAULT_MENUS) {
-        await MenuItem.findOrCreate({
+        const [menu, created] = await MenuItem.findOrCreate({
           where: { key: item.key },
           defaults: item
         });
+        if (!created) {
+          // Đồng bộ nhãn tiếng Việt nếu bản ghi cũ đang lưu tên tiếng Anh mặc định
+          const legacyEnglishTitles = {
+            payroll: 'Payroll',
+            settings: 'Settings',
+            security: 'Security & Logs'
+          };
+          if (legacyEnglishTitles[item.key] && menu.title === legacyEnglishTitles[item.key]) {
+            await menu.update({ title: item.title });
+          }
+        }
+        if (!created && item.key !== 'settings' && item.key !== 'security') {
+          try {
+            const existingRoles = typeof menu.allowedRoles === 'string' ? JSON.parse(menu.allowedRoles) : (menu.allowedRoles || []);
+            let changed = false;
+            if ((existingRoles.includes('employee') || item.key === 'employees') && !existingRoles.includes('accountant')) {
+              existingRoles.push('accountant');
+              changed = true;
+            }
+            if ((existingRoles.includes('department_manager') || existingRoles.includes('employee')) && !existingRoles.includes('team_lead')) {
+              existingRoles.push('team_lead');
+              changed = true;
+            }
+            if (changed) {
+              await menu.update({ allowedRoles: JSON.stringify(existingRoles) });
+            }
+          } catch {}
+        }
       }
     }
   } catch (error) {
@@ -119,9 +147,10 @@ exports.getPublicMenus = async (req, res) => {
       });
     });
 
-    // Xoa cac nhom khong chua menu item nao
+    // Xoa cac nhom khong chua menu item nao (bao gom ca cac nhom custom ngoai groupOrder)
     const result = [];
-    groupOrder.forEach(g => {
+    const allGroups = [...groupOrder, ...Object.keys(grouped).filter(g => !groupOrder.includes(g))];
+    allGroups.forEach(g => {
       if (grouped[g] && grouped[g].length > 0) {
         result.push({
           title: g,

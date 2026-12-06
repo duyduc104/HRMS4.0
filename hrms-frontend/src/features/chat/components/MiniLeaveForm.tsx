@@ -25,7 +25,7 @@ export function MiniLeaveForm({ data }: { data: MiniLeaveFormData }) {
       setStatus('success');
     } catch (err: any) {
       setStatus('error');
-      setErrorMsg(err.response?.data?.error || 'Lỗi gửi đơn');
+      setErrorMsg(err.response?.data?.message || err.response?.data?.error || 'Lỗi gửi đơn');
     }
   };
 
@@ -66,7 +66,7 @@ export function MiniLeaveForm({ data }: { data: MiniLeaveFormData }) {
         className="w-full bg-brand-600 hover:bg-brand-700 text-white py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 disabled:opacity-70"
       >
         {status === 'loading' ? 'Đang gửi...' : 'Xác nhận gửi'}
-        {!status && <Send className="w-4 h-4" />}
+        {status !== 'loading' && <Send className="w-4 h-4" />}
       </button>
     </div>
   );

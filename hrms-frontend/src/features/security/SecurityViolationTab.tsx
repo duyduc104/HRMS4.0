@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { Badge } from '../../components/ui/Badge/Badge';
 import { Button } from '../../components/ui/Button/Button';
@@ -14,7 +15,8 @@ export function SecurityViolationTab() {
   const fetchViolations = async () => {
     try {
       const res = await api.get('/web-filters/violations');
-      setViolations(res.data || []);
+      const list = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+      setViolations(list);
     } catch (err) {
       toast.error('Lỗi', 'Không thể tải danh sách vi phạm bảo mật');
     } finally {
@@ -97,37 +99,49 @@ export function SecurityViolationTab() {
   return (
     <div className="space-y-6">
       <div className="bg-surface rounded-xl border border-border overflow-hidden">
-        <Table columns={columns} data={violations} isLoading={loading} pagination pageSize={10} />
+        <Table
+          columns={columns}
+          data={violations}
+          isLoading={loading}
+          emptyState="Chưa có bản ghi vi phạm bảo mật nào vượt ngưỡng hoặc được yêu cầu giải trình."
+          pagination
+          pageSize={10}
+        />
       </div>
 
-      {selectedViolation && (
-        <div className="fixed inset-0 z-50 bg-bg flex items-center justify-center p-4">
-          <div className="max-w-2xl w-full bg-surface rounded-2xl shadow-xl border border-border">
-            <div className="p-6 border-b border-border flex justify-between items-center">
-              <h3 className="text-lg font-bold flex items-center gap-2">
+      {selectedViolation && createPortal(
+        <div className="fixed inset-0 z-[999] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="max-w-2xl w-full bg-surface rounded-2xl shadow-2xl border border-border">
+            <div className="px-6 py-4 border-b border-border flex justify-between items-center">
+              <h3 className="text-lg font-bold flex items-center gap-2 text-text-primary">
                 <ShieldAlert className="w-5 h-5 text-danger" />
                 Chi tiết Vi phạm - {selectedViolation.employee?.fullName}
               </h3>
-              <button onClick={() => setSelectedViolation(null)} className="text-text-sec hover:text-text-primary">
+              <button
+                type="button"
+                onClick={() => setSelectedViolation(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-text-sec hover:text-text-primary hover:bg-surface-alt transition-colors"
+                title="Đóng"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
             
             <div className="p-6 space-y-4">
-              <div className="bg-bg p-4 rounded-lg space-y-2">
+              <div className="bg-surface-alt p-4 rounded-lg space-y-2">
                 <p><span className="text-text-sec">Ngày vi phạm:</span> <span className="font-medium">{selectedViolation.date}</span></p>
                 <p><span className="text-text-sec">Số lần chặn:</span> <span className="font-bold text-danger">{selectedViolation.blockedCount}</span></p>
                 <div>
                   <span className="text-text-sec block mb-1">Các URL bị chặn:</span>
-                  <div className="text-xs font-mono bg-danger/5 text-danger p-2 rounded max-h-32 overflow-y-auto break-all">
+                  <div className="text-xs font-mono bg-danger/10 text-danger p-2 rounded max-h-32 overflow-y-auto break-all">
                     {selectedViolation.blockedUrls}
                   </div>
                 </div>
               </div>
 
               {selectedViolation.status !== 'Pending' && (
-                <div className="bg-brand-50 border border-brand-200 p-4 rounded-lg">
-                  <h4 className="font-semibold text-brand-700 mb-2">Nội dung giải trình:</h4>
+                <div className="bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 p-4 rounded-lg">
+                  <h4 className="font-semibold text-brand-700 dark:text-brand-300 mb-2">Nội dung giải trình:</h4>
                   <p className="italic text-text-primary">"{selectedViolation.explanation}"</p>
                 </div>
               )}
@@ -171,7 +185,8 @@ export function SecurityViolationTab() {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

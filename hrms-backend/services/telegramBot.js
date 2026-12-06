@@ -173,6 +173,9 @@ if (bot) {
     try {
       const emp = await Employee.findOne({ where: { username } });
       if (emp) {
+        if (emp.isDeleted || emp.status === 'resigned' || emp.status === 'inactive') {
+          return bot.sendMessage(chatId, `❌ Tài khoản của bạn đã ngừng hoạt động hoặc đã thôi việc!`);
+        }
         const isMatch = await bcrypt.compare(password, emp.passwordHash);
         if (!isMatch) {
           return bot.sendMessage(chatId, `❌ Sai tài khoản hoặc mật khẩu!`);
@@ -216,7 +219,15 @@ if (bot) {
     let targetUser = user;
 
     if (targetCode) {
-      targetUser = await Employee.findOne({ where: { code: targetCode } });
+      const userWithRoles = await Employee.findByPk(user.id, {
+        include: [{ model: require('../models').Role, as: 'roles', attributes: ['name'] }]
+      });
+      const roleNames = (userWithRoles?.roles || []).map(r => (r.name || '').toLowerCase().replace(/\s+/g, '_'));
+      const canLookupOthers = roleNames.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead'].includes(r));
+      if (!canLookupOthers && targetCode !== user.code) {
+        return bot.sendMessage(chatId, '❌ Bạn không có quyền tra cứu thông tin của nhân viên khác.');
+      }
+      targetUser = await Employee.findOne({ where: { code: targetCode, isDeleted: false } });
       if (!targetUser) {
         return bot.sendMessage(chatId, `❌ Không tìm thấy nhân viên với mã: ${targetCode}`);
       }
@@ -261,9 +272,10 @@ if (bot) {
 
       if (payroll) {
         const netFmt = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(payroll.netSalary);
+        const dedFmt = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(payroll.deductions || 0);
         bot.sendMessage(
           chatId,
-          `💰 **Lương tháng ${payroll.periodMonth}/${payroll.periodYear}**\n- Giờ làm: ${payroll.overtimePay} h\n- Khấu trừ: ${payroll.deductions}\n- Thực nhận: **${netFmt}**\n- Trạng thái: ${payroll.status}`,
+          `💰 **Lương tháng ${payroll.periodMonth}/${payroll.periodYear}**\n- Giờ làm: ${Number(payroll.workedHours || 0).toFixed(2)} h\n- Khấu trừ: ${dedFmt}\n- Thực nhận: **${netFmt}**\n- Trạng thái: ${payroll.status}`,
           { parse_mode: 'Markdown' }
         );
       } else {
@@ -281,15 +293,26 @@ if (bot) {
     if (!user) return bot.sendMessage(chatId, 'Vui lòng /login trước!');
 
     try {
+      const { getVietnamDate } = require('../utils/dateUtils');
+      const { Op } = require('sequelize');
+      const currentYear = parseInt(getVietnamDate().slice(0, 4), 10);
+      const yearStart = `${currentYear}-01-01`;
+      const yearEnd = `${currentYear}-12-31`;
       const leaves = await Leave.findAll({
-        where: { employeeId: user.id, status: 'Approved' }
+        where: {
+          employeeId: user.id,
+          leaveType: 'Annual',
+          status: 'Approved',
+          startDate: { [Op.lte]: yearEnd },
+          endDate: { [Op.gte]: yearStart }
+        }
       });
-      // ✅ BUG 3 FIX: Dùng hàm chung calculateLeaveDays() — kết quả nhất quán với payroll
-      const usedDays = calculateLeaveDays(leaves);
+      // Dùng hàm chung calculateLeaveDays() — kết quả nhất quán với payroll
+      const usedDays = calculateLeaveDays(leaves, new Date(`${yearStart}T00:00:00`), new Date(`${yearEnd}T23:59:59`));
 
       bot.sendMessage(
         chatId,
-        `🏖 **Quỹ nghỉ phép của bạn**:\n- Tổng quỹ năm: 12 ngày\n- Đã dùng: ${usedDays} ngày\n- Còn lại: ${12 - usedDays} ngày`,
+        `🏖 **Quỹ nghỉ phép năm ${currentYear} của bạn**:\n- Tổng quỹ năm: 12 ngày\n- Đã dùng: ${usedDays} ngày\n- Còn lại: ${Math.max(0, 12 - usedDays)} ngày`,
         { parse_mode: 'Markdown' }
       );
     } catch (e) {
@@ -303,7 +326,8 @@ if (bot) {
     const user = await getAuthenticatedUser(chatId);
     if (!user) return bot.sendMessage(chatId, 'Vui lòng /login trước!');
 
-    const today = new Date().toISOString().split('T')[0];
+    const { getVietnamDate } = require('../utils/dateUtils');
+    const today = getVietnamDate();
     try {
       const attendance = await Attendance.findOne({
         where: { employeeId: user.id, date: today }
@@ -370,17 +394,20 @@ if (bot) {
         return bot.sendMessage(chatId, '⚠️ Ngày tháng không hợp lệ. Vui lòng nhập định dạng dd/mm (VD: 15/06).');
       }
 
+      const { resolveEmployeeInitialApprovalStatus } = require('../controllers/leaveController');
+      const initialStatus = await resolveEmployeeInitialApprovalStatus(user.id);
+
       await Leave.create({
         employeeId: user.id,
         leaveType: 'Annual',
         startDate: startDate.toISOString().split('T')[0],
         endDate: endDate.toISOString().split('T')[0],
         reason: reason,
-        status: 'Pending',
+        status: initialStatus,
         approvedBy: null
       });
 
-      bot.sendMessage(chatId, `✅ Đã gửi đơn xin nghỉ phép từ ngày <b>${fromDateStr}</b> đến <b>${toDateStr}</b>.\nLý do: ${reason}\n\nTrạng thái: Đang chờ duyệt.`, { parse_mode: 'HTML' });
+      bot.sendMessage(chatId, `✅ Đã gửi đơn xin nghỉ phép từ ngày <b>${fromDateStr}</b> đến <b>${toDateStr}</b>.\nLý do: ${reason}\n\nTrạng thái: Đang chờ duyệt tuần tự qua các cấp (${initialStatus}).`, { parse_mode: 'HTML' });
     } catch (error) {
       console.error('Lỗi khi tạo xin nghỉ:', error);
       bot.sendMessage(chatId, 'Lỗi hệ thống khi tạo đơn nghỉ phép.');
@@ -394,19 +421,23 @@ if (bot) {
     if (!user) return bot.sendMessage(chatId, 'Vui lòng /login trước!');
 
     const reason = match[1];
-    const today = new Date().toISOString().split('T')[0];
+    const { getVietnamDate } = require('../utils/dateUtils');
+    const today = getVietnamDate();
 
     try {
+      const { resolveEmployeeInitialApprovalStatus } = require('../controllers/leaveController');
+      const initialStatus = await resolveEmployeeInitialApprovalStatus(user.id);
+
       await AttendanceExplanation.create({
         employeeId: user.id,
         date: today,
         type: 'Missing_Punch', // Mặc định
         reason: reason,
-        status: 'Pending',
+        status: initialStatus,
         approvedBy: null
       });
 
-      bot.sendMessage(chatId, `✅ Đã gửi đơn giải trình chấm công cho hôm nay (${today}).\nLý do: ${reason}\n\nTrạng thái: Đang chờ duyệt.`);
+      bot.sendMessage(chatId, `✅ Đã gửi đơn giải trình chấm công cho hôm nay (${today}).\nLý do: ${reason}\n\nTrạng thái: Đang chờ duyệt tuần tự qua các cấp (${initialStatus}).`);
     } catch (error) {
       console.error('Lỗi khi tạo giải trình:', error);
       bot.sendMessage(chatId, 'Lỗi hệ thống khi tạo đơn giải trình.');

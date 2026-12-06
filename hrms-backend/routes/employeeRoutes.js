@@ -63,10 +63,10 @@ router.post('/:id/force-logout', authMiddleware, roleMiddleware('admin', 'hr_man
     const employee = await Employee.findByPk(employeeId);
     if (!employee) return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
 
-    // Phát sự kiện qua socket.io
+    // Phát sự kiện qua socket.io đúng tới room của nhân viên cần đăng xuất (không phát toàn cục tránh đá nhầm Admin/người khác)
     const io = req.app.get('io');
     if (io) {
-      io.emit('force_logout', { employeeId });
+      io.to(String(employeeId)).emit('admin_force_logout');
     }
 
     res.json({ message: 'Đã gửi yêu cầu đăng xuất bắt buộc' });
@@ -95,24 +95,41 @@ router.post('/', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (r
       return res.status(400).json({ message: 'Vui lòng điền đầy đủ thông tin bắt buộc' });
     }
 
-    // Kiem tra phan quyen theo role: hr_manager chi duoc tao role 'employee'
+    // Kiem tra phan quyen theo role: chi admin moi duoc tao tai khoan admin; hr_manager duoc tao employee, department_manager, hr_manager, accountant
     const requesterRoles = (req.user.roles || [req.user.role]).map(r =>
       typeof r === 'string' ? r.toLowerCase() : r.name?.toLowerCase()
     );
     const isAdmin = requesterRoles.includes('admin');
-    const restrictedRoles = ['hr_manager', 'department_manager', 'admin'];
+    const targetRoleLower = role.toLowerCase();
+    const validRoles = ['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant', 'employee'];
 
-    if (!isAdmin && restrictedRoles.includes(role.toLowerCase())) {
+    if (!validRoles.includes(targetRoleLower)) {
+      await t.rollback();
+      return res.status(400).json({ message: `Role '${role}' không hợp lệ` });
+    }
+
+    if (!isAdmin && targetRoleLower === 'admin') {
       await t.rollback();
       return res.status(403).json({ 
-        message: `Bạn không có quyền tạo tài khoản với role '${role}'. Chỉ Admin mới được tạo HR, Trưởng phòng hoặc Admin.` 
+        message: `Bạn không có quyền tạo tài khoản với role 'admin'. Chỉ Quản trị viên tối cao mới được tạo Admin.` 
       });
     }
 
-    const existingUser = await Employee.findOne({ where: { username }, transaction: t });
+    const existingUser = await Employee.findOne({ 
+      where: {
+        [Op.or]: [
+          { username },
+          ...(email ? [{ email }] : [])
+        ]
+      }, 
+      transaction: t 
+    });
     if (existingUser) {
       await t.rollback();
-      return res.status(400).json({ message: 'Username đã tồn tại' });
+      if (existingUser.username === username) {
+        return res.status(400).json({ message: 'Username đã tồn tại' });
+      }
+      return res.status(400).json({ message: 'Email đã được sử dụng bởi nhân viên khác' });
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -149,7 +166,12 @@ router.post('/', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (r
     }
 
     await t.commit();
-    res.status(201).json({ message: 'Tạo nhân viên thành công', employee: newEmployee });
+    const safeNewEmp = newEmployee.toJSON();
+    delete safeNewEmp.passwordHash;
+    delete safeNewEmp.faceEncoding;
+    delete safeNewEmp.faceEncodingIV;
+    delete safeNewEmp.googleRefreshToken;
+    res.status(201).json({ message: 'Tạo nhân viên thành công', employee: safeNewEmp });
   } catch (error) {
     await t.rollback();
     console.error('Lỗi khi tạo nhân viên:', error);
@@ -183,19 +205,39 @@ router.put('/me/profile', authMiddleware, async (req, res) => {
     if (!emp) return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
 
     const { fullName, email, phone } = req.body;
-    if (fullName) emp.fullName = fullName;
-    if (email) emp.email = email;
+    if (fullName && String(fullName).trim()) {
+      emp.fullName = String(fullName).trim();
+    }
+    if (email && String(email).trim() && String(email).trim() !== emp.email) {
+      const cleanEmail = String(email).trim();
+      const duplicateEmail = await Employee.findOne({
+        where: { email: cleanEmail, id: { [Op.ne]: emp.id }, isDeleted: false }
+      });
+      if (duplicateEmail) {
+        return res.status(400).json({ message: 'Email này đã được sử dụng bởi nhân viên khác.' });
+      }
+      emp.email = cleanEmail;
+    }
     await emp.save();
 
-    // Nếu có cập nhật số điện thoại và có onboarding record, lưu vào onboarding
-    if (phone) {
-      const ob = await OnboardingRecord.findOne({ where: { employeeId: emp.id } });
-      if (ob) {
-        await ob.update({ phone });
+    // Lưu số điện thoại vào OnboardingRecord (tự khởi tạo bản ghi nếu nhân viên do Admin tạo chưa có OnboardingRecord)
+    if (phone !== undefined) {
+      const cleanPhone = String(phone || '').trim();
+      const [ob, created] = await OnboardingRecord.findOrCreate({
+        where: { employeeId: emp.id },
+        defaults: { employeeId: emp.id, phone: cleanPhone }
+      });
+      if (!created) {
+        await ob.update({ phone: cleanPhone });
       }
     }
 
-    res.json({ message: 'Cập nhật hồ sơ cá nhân thành công', employee: emp });
+    const safeEmp = emp.toJSON();
+    delete safeEmp.passwordHash;
+    delete safeEmp.faceEncoding;
+    delete safeEmp.faceEncodingIV;
+    delete safeEmp.googleRefreshToken;
+    res.json({ message: 'Cập nhật hồ sơ cá nhân thành công', employee: safeEmp });
   } catch (error) {
     console.error('Lỗi khi cập nhật hồ sơ cá nhân:', error);
     res.status(500).json({ message: 'Lỗi server', error: error.message });
@@ -205,6 +247,14 @@ router.put('/me/profile', authMiddleware, async (req, res) => {
 // GET /api/employees/:id - Get employee by ID
 router.get('/:id', authMiddleware, async (req, res) => {
   try {
+    const requesterRoles = (req.user.roles || [req.user.role]).map(r =>
+      (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
+    );
+    const isPrivileged = requesterRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant'].includes(r));
+    if (!isPrivileged && String(req.user.id) !== String(req.params.id)) {
+      return res.status(403).json({ message: 'Bạn không có quyền xem hồ sơ của nhân viên khác' });
+    }
+
     const emp = await Employee.findOne({
       where: { id: req.params.id, isDeleted: false },
       attributes: ['id', 'fullName', 'username', 'code', 'department', 'status', 'email', 'allowRemoteAttendance', 'joinDate', 'position'],
@@ -265,7 +315,12 @@ router.put('/:id', authMiddleware, roleMiddleware('admin', 'hr_manager'), async 
       }
       const roleObj = await Role.findOne({ where: { name: role } });
       if (roleObj) {
-        await emp.setRoles([roleObj]);
+        const rolesToSet = [roleObj];
+        if (roleObj.name !== 'employee') {
+          const empRoleObj = await Role.findOne({ where: { name: 'employee' } });
+          if (empRoleObj) rolesToSet.push(empRoleObj);
+        }
+        await emp.setRoles(rolesToSet);
       }
     }
 
@@ -278,15 +333,20 @@ router.put('/:id', authMiddleware, roleMiddleware('admin', 'hr_manager'), async 
 
     await emp.save();
 
-    res.json({ message: 'Cập nhật nhân viên thành công', employee: emp });
+    const safeUpdatedEmp = emp.toJSON();
+    delete safeUpdatedEmp.passwordHash;
+    delete safeUpdatedEmp.faceEncoding;
+    delete safeUpdatedEmp.faceEncodingIV;
+    delete safeUpdatedEmp.googleRefreshToken;
+    res.json({ message: 'Cập nhật nhân viên thành công', employee: safeUpdatedEmp });
   } catch (error) {
     console.error('Lỗi khi cập nhật nhân viên:', error);
     res.status(500).json({ message: 'Lỗi server', error: error.message });
   }
 });
 
-// GET /api/employees/:id/salary - Lấy thông tin lương (Admin/HR)
-router.get('/:id/salary', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (req, res) => {
+// GET /api/employees/:id/salary - Lấy thông tin lương (Admin/HR/Kế toán)
+router.get('/:id/salary', authMiddleware, roleMiddleware('admin', 'hr_manager', 'accountant'), async (req, res) => {
   try {
     const salary = await Salary.findOne({ where: { employeeId: req.params.id } });
     if (!salary) {
@@ -299,8 +359,8 @@ router.get('/:id/salary', authMiddleware, roleMiddleware('admin', 'hr_manager'),
   }
 });
 
-// PUT /api/employees/:id/salary - Cập nhật thông tin lương (Admin/HR)
-router.put('/:id/salary', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (req, res) => {
+// PUT /api/employees/:id/salary - Cập nhật thông tin lương (Admin/HR/Kế toán)
+router.put('/:id/salary', authMiddleware, roleMiddleware('admin', 'hr_manager', 'accountant'), async (req, res) => {
   try {
     const { baseSalary, hourlyRate, allowance, bankAccount, bankName } = req.body;
     let salary = await Salary.findOne({ where: { employeeId: req.params.id } });
@@ -382,10 +442,10 @@ router.delete('/:id', authMiddleware, roleMiddleware('admin', 'hr_manager'), asy
     emp.isDeleted = true;
     await emp.save();
 
-    // Phát sự kiện qua socket.io để đá người dùng ra ngay lập tức
+    // Phát sự kiện qua socket.io đúng tới room của nhân viên bị xóa
     const io = req.app.get('io');
     if (io) {
-      io.emit('force_logout', { employeeId: targetId });
+      io.to(String(targetId)).emit('admin_force_logout');
     }
     
     res.json({ message: 'Đã xóa nhân viên' });

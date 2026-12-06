@@ -28,7 +28,7 @@ aiQueue.process(async (job) => {
         where: {
           employeeId: job.data.employeeId,
           action: 'blocked',
-          timestamp: { [Op.gte]: new Date(job.data.date + 'T00:00:00') }
+          timestamp: { [Op.gte]: new Date(job.data.date + 'T00:00:00+07:00') }
         },
         attributes: ['url', 'timestamp'],
         order: [['timestamp', 'ASC']]
@@ -48,7 +48,10 @@ Trả về JSON:
   "recommendation": "đề xuất cho admin"
 }`;
 
-      // Giả sử ta import handleAIQuery hoặc dùng trực tiếp. Vì aiService không export object `ai`, ta có thể bypass hoặc cần import GoogleGenAI.
+      if (!process.env.GEMINI_API_KEY) {
+        console.warn('[Bull Queue] Bỏ qua phân tích bất thường AI do chưa cấu hình GEMINI_API_KEY.');
+        return { skipped: true };
+      }
       const { GoogleGenAI } = require('@google/genai');
       const AI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
       const aiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });

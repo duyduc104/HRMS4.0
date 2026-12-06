@@ -140,7 +140,6 @@ export function AdminDashboard() {
 
   const handleTrendChange = (days: number) => {
     setTrendDays(days);
-    loadAll(days);
   };
 
   const formatMillion = (v: number) => `${v}M`;
@@ -264,9 +263,9 @@ export function AdminDashboard() {
                       <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" strokeOpacity={0.5} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--color-text-sec)' }} />
-                  <YAxis tick={{ fontSize: 11, fill: 'var(--color-text-sec)' }} allowDecimals={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.5} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-sec)' }} />
+                  <YAxis tick={{ fontSize: 11, fill: 'var(--text-sec)' }} allowDecimals={false} />
                   <Tooltip content={<ChartTooltip />} />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
                   <Area type="monotone" dataKey="present" name="Có mặt"  stroke="#6366f1" fill="url(#gPresent)" strokeWidth={2} />
@@ -339,9 +338,9 @@ export function AdminDashboard() {
             ) : (
               <ResponsiveContainer width="100%" height={260}>
                 <BarChart data={payroll} margin={{ top: 4, right: 4, left: -10, bottom: 0 }} barSize={16}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" strokeOpacity={0.5} vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--color-text-sec)' }} />
-                  <YAxis tickFormatter={formatMillion} tick={{ fontSize: 11, fill: 'var(--color-text-sec)' }} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" strokeOpacity={0.5} vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-sec)' }} />
+                  <YAxis tickFormatter={formatMillion} tick={{ fontSize: 11, fill: 'var(--text-sec)' }} />
                   <Tooltip
                     formatter={(v: any) => [`${v}M ₫`]}
                     content={<ChartTooltip />}
@@ -369,7 +368,7 @@ export function AdminDashboard() {
               </div>
             ) : (
               <div className="space-y-4">
-                {deptData
+                {[...deptData]
                   .sort((a, b) => b.rate - a.rate)
                   .map((dept) => {
                     const color =
@@ -428,7 +427,7 @@ export function AdminDashboard() {
                   <h4 className="text-sm font-bold text-text-sec flex items-center gap-2 uppercase tracking-wider">
                     <Zap className="w-4 h-4" /> Nhận xét tổng quan
                   </h4>
-                  {aiResult.insights.map((insight, idx) => (
+                  {(aiResult.insights || []).map((insight, idx) => (
                     <div key={idx} className="p-3 bg-surface border border-border rounded-xl shadow-sm text-sm">
                       {insight}
                     </div>
@@ -447,7 +446,7 @@ export function AdminDashboard() {
                         className="w-full text-left p-4 bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-xl shadow-md hover:shadow-lg transition-all hover:-translate-y-0.5 group"
                       >
                         <p className="font-bold mb-1 group-hover:text-white/90">{action.label}</p>
-                        <p className="text-xs text-white/70 line-clamp-1">{action.prefill.title}</p>
+                        <p className="text-xs text-white/70 line-clamp-1">{action.prefill?.title || ''}</p>
                       </button>
                     ))}
                   </div>

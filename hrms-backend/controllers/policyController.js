@@ -141,7 +141,26 @@ exports.updatePolicy = async (req, res) => {
     if (!policy) return res.status(404).json({ message: 'Không tìm thấy chính sách' });
 
     const previousStatus = policy.status;
-    await policy.update(req.body);
+    const {
+      title, description, content, category, targetRoles,
+      status, scheduledPublishAt, contactPersonId, contactEmployeeId,
+      fileUrl, fileName
+    } = req.body;
+    const updatePayload = {};
+    if (title !== undefined) updatePayload.title = title;
+    if (description !== undefined) updatePayload.description = description;
+    if (content !== undefined) updatePayload.content = content;
+    if (category !== undefined) updatePayload.category = category;
+    if (targetRoles !== undefined) updatePayload.targetRoles = targetRoles;
+    if (status !== undefined) updatePayload.status = status;
+    if (scheduledPublishAt !== undefined) updatePayload.scheduledPublishAt = scheduledPublishAt;
+    if (contactEmployeeId !== undefined || contactPersonId !== undefined) {
+      updatePayload.contactEmployeeId = (contactEmployeeId ?? contactPersonId) || null;
+    }
+    if (fileUrl !== undefined) updatePayload.fileUrl = fileUrl;
+    if (fileName !== undefined) updatePayload.fileName = fileName;
+
+    await policy.update(updatePayload);
 
     const fullPolicy = await PolicyDocument.findByPk(policy.id, {
       include: [
@@ -205,9 +224,16 @@ exports.askAIPolicy = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy chính sách / tài liệu này.' });
     }
 
-    // Kiểm tra quyền truy cập theo Role
+    // Kiểm tra quyền truy cập theo Role & trạng thái công bố
     const userRole = req.user.role ? req.user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
-    const userRoles = (req.user.roles || []).map(r => r.name ? r.name.toLowerCase().replace(/\s+/g, '_') : r.toLowerCase());
+    const userRoles = (req.user.roles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+    const isAdminOrHR = [userRole, ...userRoles].some(r => ['admin', 'hr_manager'].includes(r));
+
+    if (!isAdminOrHR && policy.status !== 'PUBLISHED') {
+      return res.status(403).json({
+        message: 'Chính sách này chưa được công bố.'
+      });
+    }
 
     if (!userCanAccessPolicy(policy, userRole, userRoles)) {
       return res.status(403).json({ 
@@ -322,7 +348,7 @@ exports.sendPolicyNotificationEmails = async (policy) => {
 
     for (const emp of employees) {
       if (emp.email) {
-        await emailService.sendEmail(emp.email, emailSubject, emailBody).catch(err => {
+        await emailService.sendMail(emp.email, emailSubject, emailBody).catch(err => {
           console.error(`Lỗi gửi mail chính sách tới ${emp.email}:`, err.message);
         });
       }
@@ -344,14 +370,38 @@ exports.extractText = async (req, res) => {
       return res.status(400).json({ message: 'Thiếu dữ liệu file/ảnh.' });
     }
 
-    if (!ai) {
-      return res.status(400).json({ message: 'Chưa cấu hình GEMINI_API_KEY để OCR trích xuất chữ.' });
+    const isImage = mimeType?.startsWith('image/') || /\.(png|jpg|jpeg|webp)$/i.test(fileName || '');
+    const isPDF = mimeType === 'application/pdf' || /\.pdf$/i.test(fileName || '');
+    const isDOCX =
+      mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      /\.(docx|doc)$/i.test(fileName || '');
+
+    const rawBase64 = imageBase64.includes('base64,') ? imageBase64.split('base64,')[1] : imageBase64;
+
+    if (isPDF) {
+      const pdfParse = require('pdf-parse');
+      const data = await pdfParse(Buffer.from(rawBase64, 'base64'));
+      return res.json({
+        extractedText: data.text || '',
+        message: 'Đã trích xuất văn bản từ tệp PDF thành công!'
+      });
     }
 
-    const isImage = mimeType?.startsWith('image/') || /\.(png|jpg|jpeg|webp)$/i.test(fileName || '');
+    if (isDOCX) {
+      const mammoth = require('mammoth');
+      const result = await mammoth.extractRawText({ buffer: Buffer.from(rawBase64, 'base64') });
+      return res.json({
+        extractedText: result.value || '',
+        message: 'Đã trích xuất văn bản từ tệp Word thành công!'
+      });
+    }
+
+    if (!ai) {
+      return res.status(400).json({ message: 'Chưa cấu hình GEMINI_API_KEY để OCR trích xuất chữ từ ảnh.' });
+    }
 
     if (isImage) {
-      const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+      const cleanBase64 = rawBase64;
       const response = await ai.models.generateContent({
         model: AI_MODEL,
         contents: [

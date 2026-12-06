@@ -45,7 +45,6 @@ class ChatController {
     try {
       const currentUserId = req.user.id.toString();
       const { receiverId, content, type = 'text', fileUrl, replyToId, history, currentPath } = req.body;
-
       if (!receiverId || (!content && type === 'text')) {
         return res.status(400).json({ message: 'Thiếu dữ liệu' });
       }

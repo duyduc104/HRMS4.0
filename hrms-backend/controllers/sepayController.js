@@ -1,98 +1,335 @@
+const { Op } = require('sequelize');
 const { AdvanceRequest, Employee, Payroll } = require('../models');
 
+const DEMO_FALLBACK_TOKEN = 'SEPAY_SANDBOX_DEMO_TOKEN';
+
+function formatVnd(amount) {
+  return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Number(amount || 0));
+}
+
+function extractCodes(content, prefix) {
+  if (!content || typeof content !== 'string') return [];
+  const regex = new RegExp(`(?<![A-Za-z0-9])${prefix}(\\d+)(?![0-9])`, 'gi');
+  const ids = new Set();
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const parsed = parseInt(match[1], 10);
+    if (!isNaN(parsed) && parsed > 0) {
+      ids.add(parsed);
+    }
+  }
+  return Array.from(ids);
+}
+
 class SepayController {
-  // Ham nay dung de tiep nhan va xu ly webhook bien dong so du ngan hang tu cong thanh toan SePay (hoac simulator test)
-  // Giai thich code khong thuan:
-  // - Xac thuc chu ky API Token qua Authorization: Bearer <SEPAY_WEBHOOK_TOKEN> de phong chong request gia mao
-  // - Chi xu ly giao dich transferType === 'out' (cong ty chuyen khoan ra de giai ngan)
-  // - Dung bieu thuc chinh quy (Regex) bóc tach ma don:
-  //   + /TU(\d+)/i: Ma don tam ung (vi du TU105), tu dong danh dau isPaid = true va ghi nhan paymentDate
-  //   + /L(\d+)/i: Ma bang luong (vi du L201), tu dong danh dau status = 'Paid'
-  // - Ban su kien Socket.io realtime 'advance_payment_success' va 'payroll_payment_success' den client cua nhan vien
+  // Tiep nhan va xu ly webhook bien dong so du ngan hang tu cong thanh toan SePay (hoac Sandbox Simulator)
+  // Ho tro:
+  // - Xac thuc API Token (hoac test xac thuc token qua co simulateAuthCheck)
+  // - Boc tach 1 hoac nhieu ma phieu luong (L<id>) va tam ung (TU<id>) trong cung 1 noi dung chuyen khoan
+  // - Doi soat khop so tien chuyen khoan (transferAmount >= tong so tien phai tra), chong gach no thieu hoac trung lap
+  // - Phat thong bao realtime qua Socket.io (chuong Navbar + cap nhat truc tiep man hinh Bang luong cua nhan vien)
   static async handleWebhook(req, res) {
     try {
-      // Xác thực API Token từ SePay (Lấy từ Header Authorization: Bearer <TOKEN>)
-      // Cho phép bypass nếu là môi trường mô phỏng (Simulator từ Frontend gửi cờ isSimulation)
       const authHeader = req.headers.authorization;
-      const expectedToken = process.env.SEPAY_WEBHOOK_TOKEN;
-      const isSimulation = req.body.isSimulation === true;
+      const expectedEnvToken = process.env.SEPAY_WEBHOOK_TOKEN;
+      const isSimulation = req.body?.isSimulation === true;
+      const simulateAuthCheck = req.body?.simulateAuthCheck === true;
 
-      if (expectedToken && !isSimulation) {
-        if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.split(' ')[1] !== expectedToken) {
-          return res.status(401).json({ success: false, message: 'Unauthorized: Invalid API Token' });
+      // Kiểm tra xác thực Token nếu là webhook thật từ SePay hoặc khi người dùng bật chế độ test bảo mật Token
+      if (simulateAuthCheck || (expectedEnvToken && !isSimulation)) {
+        const activeSecret = expectedEnvToken || DEMO_FALLBACK_TOKEN;
+        const providedToken =
+          authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+        if (!providedToken || providedToken !== activeSecret) {
+          return res.status(401).json({
+            success: false,
+            code: 'INVALID_TOKEN',
+            message: 'Unauthorized: API Token SePay không hợp lệ hoặc bị thiếu.',
+            processedItems: [],
+            skippedItems: []
+          });
         }
       }
 
-      // payload giả định: { transferType: 'out', transferAmount: 5000000, content: 'TU123', ... }
-      const { transferType, content } = req.body;
-      
+      const {
+        transferType,
+        transferAmount,
+        content = '',
+        gateway = 'SePay',
+        referenceCode = ''
+      } = req.body || {};
+
       console.log('[SePay Webhook] Received:', req.body);
 
-      // Chỉ quan tâm tiền xuất ra (Outbound) đối với Giải ngân
-      if (transferType === 'out' && content) {
-        // Tìm chữ "TU" và lấy ID phía sau
-        const match = content.match(/TU(\d+)/i);
-        if (match && match[1]) {
-          const advanceId = parseInt(match[1], 10);
-          
-          const request = await AdvanceRequest.findByPk(advanceId, {
-            include: [{ model: Employee, as: 'employee' }]
-          });
+      if (transferType !== 'out') {
+        return res.status(200).json({
+          success: true,
+          code: 'IGNORED_INBOUND',
+          message: 'Bỏ qua giao dịch chiều nhận tiền (chỉ xử lý giải ngân chiều ra transferType = "out").',
+          processedItems: [],
+          skippedItems: []
+        });
+      }
 
-          // Kiểm tra nếu đơn đang ở trạng thái Approved và chưa Paid
-          if (request && request.status === 'Approved' && !request.isPaid) {
-            await request.update({
-              isPaid: true,
-              paymentDate: new Date()
-            });
+      const advanceIds = extractCodes(content, 'TU');
+      const payrollIds = extractCodes(content, 'L');
 
-            console.log(`[SePay Webhook] Đã giải ngân thành công cho AdvanceRequest ID ${advanceId}`);
+      if (advanceIds.length === 0 && payrollIds.length === 0) {
+        return res.status(200).json({
+          success: false,
+          code: 'NO_MATCHING_CODE',
+          message: 'Nội dung chuyển khoản không chứa mã phiếu lương (L<id>) hoặc mã tạm ứng (TU<id>) hợp lệ.',
+          processedItems: [],
+          skippedItems: []
+        });
+      }
 
-            // Gửi Socket io tới employee
-            const io = req.app.get('io');
-            if (io && request.employeeId) {
-              io.to(request.employeeId.toString()).emit('advance_payment_success', {
-                message: `Ting ting! Kế toán đã chuyển khoản giải ngân ${new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(request.amount)} cho Tạm ứng Tháng ${request.periodMonth}/${request.periodYear}. Vui lòng kiểm tra tài khoản!`,
-                requestId: advanceId
-              });
-            }
-          }
-        }
+      const processedItems = [];
+      const skippedItems = [];
+      const validAdvances = [];
+      const validPayrolls = [];
 
-        // Tìm chữ "L" và lấy ID phía sau cho phần Thanh toán Lương
-        const matchPayroll = content.match(/L(\d+)/i);
-        if (matchPayroll && matchPayroll[1]) {
-          const payrollId = parseInt(matchPayroll[1], 10);
-          
-          const payroll = await Payroll.findByPk(payrollId, {
-            include: [{ model: Employee, as: 'employee' }]
-          });
+      // 1. Kiểm tra danh sách Tạm ứng (TU<id>)
+      if (advanceIds.length > 0) {
+        const foundAdvances = await AdvanceRequest.findAll({
+          where: { id: { [Op.in]: advanceIds } },
+          include: [{ model: Employee, as: 'employee' }]
+        });
+        const advMap = new Map(foundAdvances.map((a) => [Number(a.id), a]));
 
-          // Kiểm tra nếu lương đang ở trạng thái Approved
-          if (payroll && payroll.status === 'Approved') {
-            await payroll.update({
-              status: 'Paid',
-              paymentDate: new Date()
-            });
-
-            console.log(`[SePay Webhook] Đã thanh toán lương thành công cho Payroll ID ${payrollId}`);
-
-            // Gửi Socket io tới employee
-            const io = req.app.get('io');
-            if (io && payroll.employeeId) {
-              io.to(payroll.employeeId.toString()).emit('payroll_payment_success', {
-                message: `Ting ting! Kế toán đã chuyển khoản thanh toán Lương Tháng ${payroll.periodMonth}/${payroll.periodYear}. Vui lòng kiểm tra tài khoản!`,
-                payrollId: payrollId
-              });
-            }
+        for (const id of advanceIds) {
+          const reqItem = advMap.get(id);
+          const code = `TU${id}`;
+          if (!reqItem) {
+            skippedItems.push({ code, type: 'advance', reason: 'Không tìm thấy đơn tạm ứng trong hệ thống' });
+          } else if (reqItem.isPaid) {
+            skippedItems.push({ code, type: 'advance', employeeName: reqItem.employee?.fullName, reason: 'Đơn tạm ứng này đã được giải ngân trước đó' });
+          } else if (reqItem.status !== 'Approved') {
+            skippedItems.push({ code, type: 'advance', employeeName: reqItem.employee?.fullName, reason: `Đơn đang ở trạng thái "${reqItem.status}" (cần Approved)` });
+          } else {
+            validAdvances.push(reqItem);
           }
         }
       }
 
-      res.status(200).json({ success: true, message: 'Webhook received successfully' });
+      // 2. Kiểm tra danh sách Bảng lương (L<id>)
+      if (payrollIds.length > 0) {
+        const foundPayrolls = await Payroll.findAll({
+          where: { id: { [Op.in]: payrollIds } },
+          include: [{ model: Employee, as: 'employee' }]
+        });
+        const payMap = new Map(foundPayrolls.map((p) => [Number(p.id), p]));
+
+        for (const id of payrollIds) {
+          const payItem = payMap.get(id);
+          const code = `L${id}`;
+          if (!payItem) {
+            skippedItems.push({ code, type: 'payroll', reason: 'Không tìm thấy phiếu lương trong hệ thống' });
+          } else if (payItem.status === 'Paid') {
+            skippedItems.push({ code, type: 'payroll', employeeName: payItem.employee?.fullName, reason: 'Phiếu lương đã được thanh toán trước đó (chống gạch nợ trùng)' });
+          } else if (payItem.status !== 'Approved') {
+            skippedItems.push({ code, type: 'payroll', employeeName: payItem.employee?.fullName, reason: `Phiếu lương đang ở trạng thái "${payItem.status}" (cần Approved)` });
+          } else {
+            validPayrolls.push(payItem);
+          }
+        }
+      }
+
+      if (validAdvances.length === 0 && validPayrolls.length === 0) {
+        return res.status(200).json({
+          success: false,
+          code: 'NO_ELIGIBLE_ITEMS',
+          message: 'Không có phiếu nào đủ điều kiện giải ngân.',
+          processedItems: [],
+          skippedItems
+        });
+      }
+
+      // 3. Đối soát tổng số tiền chuyển khoản
+      const expectedTotal = Math.round(
+        validAdvances.reduce((s, a) => s + Number(a.amount || 0), 0) +
+          validPayrolls.reduce((s, p) => s + Number(p.netSalary || 0), 0)
+      );
+
+      const hasTransferAmount = transferAmount !== undefined && transferAmount !== null && transferAmount !== '';
+      const numericTransferAmount = hasTransferAmount ? Math.round(Number(transferAmount)) : expectedTotal;
+
+      if (hasTransferAmount && (!Number.isFinite(numericTransferAmount) || numericTransferAmount < expectedTotal)) {
+        for (const a of validAdvances) {
+          skippedItems.push({
+            code: `TU${a.id}`,
+            type: 'advance',
+            employeeName: a.employee?.fullName,
+            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) thấp hơn tổng cần giải ngân (${formatVnd(expectedTotal)})`
+          });
+        }
+        for (const p of validPayrolls) {
+          skippedItems.push({
+            code: `L${p.id}`,
+            type: 'payroll',
+            employeeName: p.employee?.fullName,
+            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) thấp hơn tổng cần thanh toán (${formatVnd(expectedTotal)})`
+          });
+        }
+
+        return res.status(200).json({
+          success: false,
+          code: 'INSUFFICIENT_AMOUNT',
+          expectedTotal,
+          transferAmount: numericTransferAmount,
+          message: `Từ chối gạch nợ: Số tiền chuyển khoản (${formatVnd(numericTransferAmount)}) nhỏ hơn số tiền cần thanh toán (${formatVnd(expectedTotal)}).`,
+          processedItems: [],
+          skippedItems
+        });
+      }
+
+      // 4. Thực hiện cập nhật trạng thái Paid & phát thông báo Realtime Socket.io
+      const now = new Date();
+      const txRef = referenceCode
+        ? `${gateway}-${referenceCode}`
+        : `${gateway}-SIM-${Date.now()}`;
+      const io = req.app.get('io') || global.io;
+
+      for (const reqItem of validAdvances) {
+        await reqItem.update({
+          isPaid: true,
+          paymentDate: now
+        });
+
+        const formattedAmt = formatVnd(reqItem.amount);
+        const msg = `Ting ting! Kế toán đã chuyển khoản giải ngân ${formattedAmt} cho Tạm ứng Tháng ${reqItem.periodMonth}/${reqItem.periodYear}.`;
+
+        if (io && reqItem.employeeId) {
+          const room = reqItem.employeeId.toString();
+          io.to(room).emit('advance_payment_success', {
+            message: msg,
+            requestId: reqItem.id,
+            amount: Number(reqItem.amount),
+            paymentDate: now.toISOString()
+          });
+          io.to(room).emit('new_notification', {
+            type: 'PAYROLL',
+            title: '💸 Đã giải ngân tạm ứng',
+            message: msg,
+            link: '/payroll'
+          });
+        }
+
+        processedItems.push({
+          code: `TU${reqItem.id}`,
+          type: 'advance',
+          id: reqItem.id,
+          employeeName: reqItem.employee?.fullName || 'Nhân viên',
+          amount: Number(reqItem.amount),
+          transactionRef: txRef
+        });
+      }
+
+      for (const payItem of validPayrolls) {
+        await payItem.update({
+          status: 'Paid',
+          paymentDate: now,
+          transactionRef: txRef
+        });
+
+        const formattedNet = formatVnd(payItem.netSalary);
+        const msg = `Ting ting! Kế toán đã chuyển khoản Lương Tháng ${payItem.periodMonth}/${payItem.periodYear} (${formattedNet}). Mã GD: ${txRef}.`;
+
+        if (io && payItem.employeeId) {
+          const room = payItem.employeeId.toString();
+          io.to(room).emit('payroll_payment_success', {
+            message: msg,
+            payrollId: payItem.id,
+            amount: Number(payItem.netSalary),
+            transactionRef: txRef,
+            paymentDate: now.toISOString()
+          });
+          io.to(room).emit('new_notification', {
+            type: 'PAYROLL',
+            title: '💰 Lương đã về tài khoản!',
+            message: msg,
+            link: '/payroll'
+          });
+        }
+
+        processedItems.push({
+          code: `L${payItem.id}`,
+          type: 'payroll',
+          id: payItem.id,
+          employeeName: payItem.employee?.fullName || 'Nhân viên',
+          amount: Number(payItem.netSalary),
+          transactionRef: txRef
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        code: 'PAYMENT_PROCESSED',
+        transactionRef: txRef,
+        expectedTotal,
+        transferAmount: numericTransferAmount,
+        processedItems,
+        skippedItems,
+        message: `Đã giải ngân thành công ${processedItems.length} khoản (${formatVnd(expectedTotal)}).`
+      });
     } catch (error) {
       console.error('[SePay Webhook] Lỗi:', error);
-      res.status(500).json({ success: false, message: 'Internal Server Error' });
+      res.status(500).json({ success: false, message: 'Internal Server Error', error: error.message });
+    }
+  }
+
+  // Lay thong tin cau hinh Sandbox hien tai cho giao dien Simulator
+  static async getSandboxConfig(req, res) {
+    const hasEnvToken = Boolean(process.env.SEPAY_WEBHOOK_TOKEN);
+    res.json({
+      hasEnvToken,
+      tokenDescription: hasEnvToken
+        ? 'Server đang cấu hình biến SEPAY_WEBHOOK_TOKEN trong .env'
+        : `Chưa đặt SEPAY_WEBHOOK_TOKEN trong .env — dùng mã mặc định "${DEMO_FALLBACK_TOKEN}" khi bật test xác thực Token`,
+      demoToken: hasEnvToken ? '' : DEMO_FALLBACK_TOKEN,
+      webhookEndpoint: '/api/sepay/webhook'
+    });
+  }
+
+  // Cong cu Sandbox: Reset phieu luong Paid ve Approved de Ke toan/Dev co the test chuyen khoan nhieu lan
+  static async resetSandboxPayments(req, res) {
+    try {
+      const { payrollIds, month, year, advanceIds } = req.body || {};
+      let resetPayrollCount = 0;
+      let resetAdvanceCount = 0;
+
+      if (Array.isArray(payrollIds) && payrollIds.length > 0) {
+        const [updated] = await Payroll.update(
+          { status: 'Approved', paymentDate: null, transactionRef: null },
+          { where: { id: { [Op.in]: payrollIds }, status: 'Paid' } }
+        );
+        resetPayrollCount = updated;
+      } else if (month && year) {
+        const [updated] = await Payroll.update(
+          { status: 'Approved', paymentDate: null, transactionRef: null },
+          { where: { periodMonth: Number(month), periodYear: Number(year), status: 'Paid' } }
+        );
+        resetPayrollCount = updated;
+      }
+
+      if (Array.isArray(advanceIds) && advanceIds.length > 0) {
+        const [updatedAdv] = await AdvanceRequest.update(
+          { isPaid: false, paymentDate: null },
+          { where: { id: { [Op.in]: advanceIds }, isPaid: true } }
+        );
+        resetAdvanceCount = updatedAdv;
+      }
+
+      res.json({
+        success: true,
+        resetPayrollCount,
+        resetAdvanceCount,
+        message: `Đã khôi phục ${resetPayrollCount} phiếu lương về trạng thái "Đã duyệt" để test lại.`
+      });
+    } catch (error) {
+      console.error('[SePay Sandbox Reset] Lỗi:', error);
+      res.status(500).json({ success: false, message: 'Không thể reset trạng thái Sandbox', error: error.message });
     }
   }
 }

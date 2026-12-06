@@ -125,7 +125,7 @@ class AttendanceController {
       const allRoles = [...new Set([userRole, ...userRoles])];
       const isAdmin = allRoles.includes('admin');
       const isHR = allRoles.includes('hr_manager');
-      const isDeptManager = allRoles.includes('department_manager');
+      const isDeptManager = allRoles.includes('department_manager') || allRoles.includes('team_lead');
 
       // Phan quyen xem lich su cham cong:
       // - Admin & HR: Xem duoc bat ky ai (hoac toan bo neu khong truyen employeeId)
@@ -302,7 +302,7 @@ class AttendanceController {
       const { isPaginated, page, limit, offset } = getPagination(req, 10, 100);
 
       const userRoles = Array.isArray(req.user.roles) ? req.user.roles : (req.user.role ? [req.user.role] : []);
-      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
+      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && (userRoles.includes('department_manager') || userRoles.includes('team_lead'));
       const empWhere = (isDeptManager && req.user.department) ? { department: req.user.department } : undefined;
 
       const queryOptions = {
@@ -380,9 +380,9 @@ class AttendanceController {
         return res.status(404).json({ message: 'Không tìm thấy bản ghi chấm công' });
       }
 
-      // Kiểm tra phạm vi quyền: nếu là Trưởng phòng (department_manager), chỉ được yêu cầu cho nhân viên cùng phòng ban
+      // Kiểm tra phạm vi quyền: nếu là Trưởng phòng / Trưởng nhóm, chỉ được yêu cầu cho nhân viên cùng phòng ban
       const userRoles = Array.isArray(req.user.roles) ? req.user.roles : (req.user.role ? [req.user.role] : []);
-      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
+      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && (userRoles.includes('department_manager') || userRoles.includes('team_lead'));
       if (isDeptManager && attendance.employee && attendance.employee.department !== req.user.department) {
         return res.status(403).json({ message: 'Bạn chỉ có quyền yêu cầu giải trình cho nhân viên thuộc phòng ban của mình' });
       }
@@ -449,7 +449,7 @@ class AttendanceController {
 
       // Check permission: user must be owner or admin/manager
       const userRoles = req.user.roles || [req.user.role];
-      const isManager = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager');
+      const isManager = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager') || userRoles.includes('team_lead');
       if (attendance.employeeId !== req.user.id && !isManager) {
         return res.status(403).json({ message: 'Bạn không có quyền xem bản ghi này' });
       }
@@ -491,22 +491,32 @@ class AttendanceController {
       attendance.explanationText = explanationText.trim();
       await attendance.save();
 
-      // Đồng bộ vào bảng AttendanceExplanation để cron không phạt nhầm và quản lý duyệt được ở tab Leave
+      // Đồng bộ vào bảng AttendanceExplanation để cron không phạt nhầm và bắt buộc qua đủ các cấp duyệt (TP -> HR -> Admin)
       const { AttendanceExplanation } = require('../models');
+      const { getUserRoleInfo, getInitialApprovalStatus } = require('./leaveController');
       const expType = attendance.status === 'Late' ? 'Late' : (attendance.status === 'Half-day' ? 'Leave_Early' : 'Missing_Punch');
       
-      const userRole = (req.user?.role || '').toLowerCase();
-      const initialStatus = userRole === 'department_manager' ? 'Pending_HR' : 'Pending';
+      const roleInfo = getUserRoleInfo(req.user);
+      const initialStatus = getInitialApprovalStatus(roleInfo);
 
       let expRecord = await AttendanceExplanation.findOne({
         where: { employeeId: userId, date: attendance.date }
       });
 
       if (expRecord) {
+        if (expRecord.status === 'Approved') {
+          return res.status(400).json({ message: 'Đơn giải trình cho ngày này đã được phê duyệt hoàn tất trước đó' });
+        }
         await expRecord.update({
           reason: explanationText.trim(),
           status: initialStatus,
-          type: expType
+          type: expType,
+          managerApprovedBy: null,
+          managerApprovedAt: null,
+          hrApprovedBy: null,
+          hrApprovedAt: null,
+          approvedBy: null,
+          rejectionReason: null
         });
       } else {
         expRecord = await AttendanceExplanation.create({
@@ -539,12 +549,12 @@ class AttendanceController {
   static async getWarnings(req, res) {
     try {
       const userRoles = Array.isArray(req.user.roles) ? req.user.roles : (req.user.role ? [req.user.role] : []);
-      const canView = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager');
+      const canView = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager') || userRoles.includes('team_lead');
       if (!canView) {
         return res.status(403).json({ message: 'Không có quyền truy cập' });
       }
 
-      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
+      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && (userRoles.includes('department_manager') || userRoles.includes('team_lead'));
 
       const todayStr = getVietnamDate();
       const [currentYearStr, currentMonthStr] = todayStr.split('-');
@@ -605,12 +615,12 @@ class AttendanceController {
       const { Op } = require('sequelize');
       
       const userRoles = Array.isArray(req.user.roles) ? req.user.roles : (req.user.role ? [req.user.role] : []);
-      const canSend = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager');
+      const canSend = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager') || userRoles.includes('team_lead');
       if (!canSend) {
         return res.status(403).json({ message: 'Không có quyền truy cập' });
       }
 
-      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && userRoles.includes('department_manager');
+      const isDeptManager = !userRoles.includes('admin') && !userRoles.includes('hr_manager') && (userRoles.includes('department_manager') || userRoles.includes('team_lead'));
       if (isDeptManager) {
         const targetEmp = await Employee.findByPk(employeeId, { attributes: ['id', 'department'] });
         if (!targetEmp || targetEmp.department !== req.user.department) {

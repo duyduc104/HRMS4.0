@@ -13,7 +13,7 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(
       plain: '',
       elevated: 'bg-surface shadow-md rounded-lg',
       glass: 'backdrop-blur-md bg-white/60 dark:bg-black/30 border border-border/50 rounded-lg',
-      ai: 'bg-brand-50/50 border-l-[3px] border-l-brand-500 border border-y-border border-r-border rounded-r-lg shadow-sm',
+      ai: 'bg-brand-50/50 dark:bg-brand-950/30 border-l-[3px] border-l-brand-500 border border-y-border border-r-border rounded-r-lg shadow-sm',
     };
 
     return (

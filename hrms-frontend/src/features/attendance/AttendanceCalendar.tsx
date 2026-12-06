@@ -27,7 +27,7 @@ export function AttendanceCalendar({ year, month, records }: AttendanceCalendarP
     (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
   );
   const allRoles = [...new Set([userRole, ...userRoles])];
-  const isManager = allRoles.some(r => ['admin', 'hr_manager', 'department_manager'].includes(r));
+  const isManager = allRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead'].includes(r));
   const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
 
   useEffect(() => {
@@ -149,7 +149,7 @@ export function AttendanceCalendar({ year, month, records }: AttendanceCalendarP
                         <span className="font-semibold text-brand-600 flex items-center gap-1"><CheckCircle2 className="w-3 h-3"/> Đã giải trình:</span>
                         <span className="text-text-primary italic">"{record.explanationText}"</span>
                       </div>
-                    ) : !isManager ? (
+                    ) : (!isManager || record.employeeId === user?.id) ? (
                       <Button size="xs" variant={record.explanationRequested ? 'primary' : 'outline'} className={`w-full text-[10px] h-6 py-0 ${!record.explanationRequested && 'border-brand-500 text-brand-600'}`} onClick={() => {
                         setSelectedRecordId(record.id);
                         setIsExplanationModalOpen(true);

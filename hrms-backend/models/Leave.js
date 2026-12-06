@@ -35,6 +35,14 @@ const Leave = sequelize.define('Leave', {
   reason: {
     type: DataTypes.TEXT,
   },
+  teamLeadApprovedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
+  teamLeadApprovedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
   managerApprovedBy: {
     type: DataTypes.UUID,
     allowNull: true,

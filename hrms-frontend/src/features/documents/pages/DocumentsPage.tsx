@@ -66,9 +66,10 @@ export const DocumentsPage: React.FC = () => {
     return allRoles.some((r) => ['admin', 'hr_manager', 'department_manager'].includes(r));
   }, [user]);
 
-  // Category Creation State
+  // Category Creation / Edit State
   const { categories, refetch: refetchCategories } = useDocumentCategories();
   const [isCreateCategoryOpen, setIsCreateCategoryOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<{ id: string; name: string; parentId?: string | null } | null>(null);
   const [categoryParentId, setCategoryParentId] = useState<string | null>(null);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
@@ -292,9 +293,34 @@ export const DocumentsPage: React.FC = () => {
       toast.error('Bạn không có quyền quản lý danh mục tài liệu');
       return;
     }
+    setEditingCategory(null);
     setCategoryParentId(parentId);
     setNewCategoryName('');
     setIsCreateCategoryOpen(true);
+  };
+
+  const handleEditCategoryClick = (cat: { id: string; name: string; parentId?: string | null }) => {
+    if (!canManageCategories) return;
+    setEditingCategory(cat);
+    setCategoryParentId(cat.parentId || null);
+    setNewCategoryName(cat.name);
+    setIsCreateCategoryOpen(true);
+  };
+
+  const handleDeleteCategoryClick = async (cat: { id: string; name: string }) => {
+    if (!canManageCategories) return;
+    if (!window.confirm(`Bạn có chắc muốn xóa danh mục "${cat.name}" không?`)) return;
+    try {
+      await documentCategoryApi.deleteCategory(cat.id);
+      if (selectedCategoryId === cat.id) {
+        setSelectedCategoryId(null);
+      }
+      refetchCategories();
+      refetchDocuments();
+      toast.success('Đã xóa danh mục thành công');
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || 'Không thể xóa danh mục này');
+    }
   };
 
   const submitCreateCategory = async () => {
@@ -305,16 +331,25 @@ export const DocumentsPage: React.FC = () => {
     }
     try {
       setIsCreatingCategory(true);
-      await documentCategoryApi.createCategory({
-        name: newCategoryName.trim(),
-        parentId: categoryParentId,
-      });
+      if (editingCategory) {
+        await documentCategoryApi.updateCategory(editingCategory.id, {
+          name: newCategoryName.trim(),
+          parentId: editingCategory.parentId ?? null,
+        });
+        toast.success('Đổi tên danh mục thành công');
+      } else {
+        await documentCategoryApi.createCategory({
+          name: newCategoryName.trim(),
+          parentId: categoryParentId,
+        });
+        toast.success('Tạo danh mục thành công');
+      }
       setIsCreateCategoryOpen(false);
+      setEditingCategory(null);
       refetchCategories();
-      toast.success('Tạo danh mục thành công');
     } catch (error) {
-      console.error('Lỗi tạo danh mục', error);
-      toast.error('Tạo danh mục thất bại');
+      console.error('Lỗi lưu danh mục', error);
+      toast.error(editingCategory ? 'Cập nhật danh mục thất bại' : 'Tạo danh mục thất bại');
     } finally {
       setIsCreatingCategory(false);
     }
@@ -480,6 +515,8 @@ export const DocumentsPage: React.FC = () => {
             selectedCategoryId={selectedCategoryId}
             onSelectCategory={setSelectedCategoryId}
             onCreateCategory={canManageCategories ? handleCreateCategoryClick : undefined}
+            onEditCategory={canManageCategories ? handleEditCategoryClick : undefined}
+            onDeleteCategory={canManageCategories ? handleDeleteCategoryClick : undefined}
           />
         </div>
 
@@ -528,9 +565,19 @@ export const DocumentsPage: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       {documentToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 p-4 flex items-center justify-center bg-black/50 backdrop-blur-sm">
           <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-xl shadow-2xl p-6 border border-gray-200 dark:border-gray-700">
-            <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-2">Xác nhận xóa</h2>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-lg font-bold text-gray-900 dark:text-white">Xác nhận xóa</h2>
+              <button
+                type="button"
+                onClick={() => setDocumentToDelete(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
               Bạn có chắc chắn muốn xóa tài liệu{' '}
               <span className="font-semibold text-gray-900 dark:text-white">
@@ -558,13 +605,28 @@ export const DocumentsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Modal Tạo Danh Mục */}
+      {/* Modal Tạo / Sửa Danh Mục */}
       {isCreateCategoryOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[100] p-4 flex items-center justify-center bg-black/50 backdrop-blur-sm">
           <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-2xl shadow-xl p-6 border border-gray-200 dark:border-gray-700">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
-              Thêm thư mục {categoryParentId ? 'con' : 'mới'}
-            </h3>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                {editingCategory
+                  ? 'Đổi tên thư mục'
+                  : `Thêm thư mục ${categoryParentId ? 'con' : 'mới'}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCreateCategoryOpen(false);
+                  setEditingCategory(null);
+                }}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                title="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <div className="mb-6">
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 Tên thư mục
@@ -575,13 +637,17 @@ export const DocumentsPage: React.FC = () => {
                 placeholder="Nhập tên..."
                 value={newCategoryName}
                 onChange={(e) => setNewCategoryName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitCreateCategory()}
                 autoFocus
               />
             </div>
             <div className="flex justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setIsCreateCategoryOpen(false)}
+                onClick={() => {
+                  setIsCreateCategoryOpen(false);
+                  setEditingCategory(null);
+                }}
                 className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
               >
                 Hủy
@@ -592,7 +658,7 @@ export const DocumentsPage: React.FC = () => {
                 disabled={!newCategoryName.trim() || isCreatingCategory}
                 className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50"
               >
-                {isCreatingCategory ? 'Đang tạo...' : 'Lưu lại'}
+                {isCreatingCategory ? 'Đang lưu...' : 'Lưu lại'}
               </button>
             </div>
           </div>

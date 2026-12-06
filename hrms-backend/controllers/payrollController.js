@@ -1,4 +1,4 @@
-const { Payroll, Employee, Attendance, Leave, Salary } = require('../models');
+const { Payroll, Employee, Attendance, Leave, Salary, AdvanceRequest } = require('../models');
 const { Op } = require('sequelize');
 const { calculateLeaveDays } = require('../utils/leaveUtils');
 const { getPagination, formatPaginatedResponse } = require('../utils/pagination');
@@ -104,40 +104,73 @@ class PayrollController {
         include: [{ model: Salary, as: 'salaryInfo' }]
       });
 
-      const startDate = new Date(year, month - 1, 1);
-      const endDate = new Date(year, month, 0); // Last day of the month
+      const padMonth = String(month).padStart(2, '0');
+      const lastDay = new Date(year, month, 0).getDate();
+      const startDateStr = `${year}-${padMonth}-01`;
+      const endDateStr = `${year}-${padMonth}-${String(lastDay).padStart(2, '0')}`;
+      const startDate = new Date(year, month - 1, 1, 0, 0, 0);
+      const endDate = new Date(year, month, 0, 23, 59, 59);
 
-      // Số ngày làm việc tiêu chuẩn trong tháng (giả sử trừ T7, CN)
+      // Số ngày làm việc tiêu chuẩn trong tháng (trừ T7, CN)
       let standardWorkingDays = 0;
-      for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+      for (let day = 1; day <= lastDay; day++) {
+        const d = new Date(year, month - 1, day, 12, 0, 0);
         if (d.getDay() !== 0 && d.getDay() !== 6) standardWorkingDays++;
       }
+
+      // TOI UU N+1 QUERY: Lay dong loat du lieu cho tat ca nhan vien trong 4 query song song
+      const empIds = employees.map(e => e.id);
+      if (empIds.length === 0) {
+        return res.json({ message: 'Không có nhân viên hợp lệ để tính lương', count: 0, data: [] });
+      }
+
+      const [allAttendances, allLeaves, allPayrolls, allAdvanceRequests] = await Promise.all([
+        Attendance.findAll({
+          where: {
+            employeeId: { [Op.in]: empIds },
+            date: { [Op.between]: [startDateStr, endDateStr] },
+            status: { [Op.in]: ['Present', 'Late', 'Half-day'] }
+          }
+        }),
+        Leave.findAll({
+          where: {
+            employeeId: { [Op.in]: empIds },
+            status: 'Approved',
+            leaveType: { [Op.ne]: 'Unpaid' },
+            startDate: { [Op.lte]: endDateStr },
+            endDate: { [Op.gte]: startDateStr }
+          }
+        }),
+        Payroll.findAll({
+          where: { employeeId: { [Op.in]: empIds }, periodMonth: month, periodYear: year }
+        }),
+        AdvanceRequest.findAll({
+          where: { employeeId: { [Op.in]: empIds }, periodMonth: month, periodYear: year, status: 'Approved' }
+        })
+      ]);
+
+      const attByEmp = {};
+      allAttendances.forEach(a => {
+        if (!attByEmp[a.employeeId]) attByEmp[a.employeeId] = [];
+        attByEmp[a.employeeId].push(a);
+      });
+      const leavesByEmp = {};
+      allLeaves.forEach(l => {
+        if (!leavesByEmp[l.employeeId]) leavesByEmp[l.employeeId] = [];
+        leavesByEmp[l.employeeId].push(l);
+      });
+      const payrollByEmp = {};
+      allPayrolls.forEach(p => { payrollByEmp[p.employeeId] = p; });
+      const advanceByEmp = {};
+      allAdvanceRequests.forEach(ar => {
+        advanceByEmp[ar.employeeId] = (advanceByEmp[ar.employeeId] || 0) + parseFloat(ar.amount || 0);
+      });
 
       const results = [];
 
       for (const emp of employees) {
-        // Lấy chấm công trong tháng
-        const attendances = await Attendance.findAll({
-          where: {
-            employeeId: emp.id,
-            date: {
-              [Op.between]: [startDate.toISOString().split('T')[0], endDate.toISOString().split('T')[0]]
-            },
-            status: {
-              [Op.in]: ['Present', 'Late', 'Half-day'] // Lấy các ngày có đi làm
-            }
-          }
-        });
-
-        // Lấy số ngày nghỉ được duyệt
-        const leaves = await Leave.findAll({
-          where: {
-            employeeId: emp.id,
-            status: 'Approved',
-            startDate: { [Op.lte]: endDate.toISOString().split('T')[0] },
-            endDate: { [Op.gte]: startDate.toISOString().split('T')[0] }
-          }
-        });
+        const attendances = attByEmp[emp.id] || [];
+        const leaves = leavesByEmp[emp.id] || [];
 
         // ✅ BUG 2 FIX: Dùng hàm chung calculateLeaveDays() — loại trừ T7, CN
         const approvedLeaveDays = calculateLeaveDays(leaves, startDate, endDate);
@@ -169,7 +202,7 @@ class PayrollController {
             }
             if (hours <= 0) return;
 
-            const attendanceDateObj = new Date(att.date);
+            const attendanceDateObj = new Date(att.date + 'T12:00:00');
             const attendanceDay = attendanceDateObj.getDay(); 
 
             // CHUAN BLLD 2019 (Dieu 98):
@@ -243,9 +276,7 @@ class PayrollController {
         }
         tax = Math.max(0, Math.round(tax));
 
-        let payroll = await Payroll.findOne({
-          where: { employeeId: emp.id, periodMonth: month, periodYear: year }
-        });
+        let payroll = payrollByEmp[emp.id];
 
         // BẢO VỆ BẢNG LƯƠNG ĐÃ CHI TRẢ (STATUS === 'PAID')
         // Neu bang luong da o trang thai Paid, he thong bao ve khong ghi de so lieu de dam bao tinh toan ven ke toan
@@ -254,12 +285,8 @@ class PayrollController {
           continue;
         }
 
-        // Tính tổng Ứng lương đã duyệt trong tháng
-        const { AdvanceRequest } = require('../models');
-        const advanceRequests = await AdvanceRequest.findAll({
-          where: { employeeId: emp.id, periodMonth: month, periodYear: year, status: 'Approved' }
-        });
-        const totalAdvanceApproved = advanceRequests.reduce((sum, req) => sum + parseFloat(req.amount), 0);
+        // Tổng Ứng lương đã duyệt trong tháng
+        const totalAdvanceApproved = advanceByEmp[emp.id] || 0;
 
         // Lấy manual advancePayment từ payroll (nếu admin có sửa bằng tay)
         const manualAdvance = payroll && payroll.advancePayment ? parseFloat(payroll.advancePayment) : 0;
@@ -306,10 +333,14 @@ class PayrollController {
     try {
       const { id } = req.params;
       const { status } = req.body;
+      const allowedStatuses = ['Pending', 'Approved', 'Paid'];
+      if (!allowedStatuses.includes(status)) {
+        return res.status(400).json({ message: 'Trạng thái không hợp lệ. Chỉ chấp nhận: Pending, Approved, Paid' });
+      }
       const payroll = await Payroll.findByPk(id);
       if (!payroll) return res.status(404).json({ message: 'Không tìm thấy bảng lương' });
       if (payroll.status === 'Paid') {
-        return res.status(400).json({ message: 'Bảng lương này đã được thanh toán (Paid), không thể chỉnh sửa tạm ứng nữa' });
+        return res.status(400).json({ message: 'Bảng lương này đã được thanh toán (Paid), không thể thay đổi trạng thái nữa' });
       }
 
       await payroll.update({ status });
@@ -333,7 +364,10 @@ class PayrollController {
         return res.status(400).json({ message: 'Bảng lương này đã được thanh toán (Paid), không thể chỉnh sửa tạm ứng nữa' });
       }
 
-      const newAdvance = parseFloat(advancePayment) || 0;
+      const newAdvance = parseFloat(advancePayment);
+      if (isNaN(newAdvance) || newAdvance < 0) {
+        return res.status(400).json({ message: 'Số tiền tạm ứng không hợp lệ (phải lớn hơn hoặc bằng 0)' });
+      }
       const oldAdvance = parseFloat(payroll.advancePayment) || 0;
       const diff = newAdvance - oldAdvance;
       const newNetSalary = parseFloat(payroll.netSalary) - diff;
@@ -391,12 +425,18 @@ class PayrollController {
         }
       });
 
-      const startDate = new Date(year, month - 1, 1).toISOString().split('T')[0];
-      const endDate = new Date(year, month, 0).toISOString().split('T')[0];
+      const padMonth = String(month).padStart(2, '0');
+      const lastDay = new Date(year, month, 0).getDate();
+      const startDate = `${year}-${padMonth}-01`;
+      const endDate = `${year}-${padMonth}-${String(lastDay).padStart(2, '0')}`;
 
       let sentCount = 0;
 
       for (const payroll of payrolls) {
+        // BẢO VỆ BẢNG LƯƠNG ĐÃ THANH TOÁN (Paid): Không ghi đè ngược về Approved
+        if (payroll.status === 'Paid') {
+          continue;
+        }
         await payroll.update({ status: 'Approved' });
 
         // Get attendances for this month to include in email
@@ -448,35 +488,37 @@ class PayrollController {
 
         const formatCurrency = (val) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(val || 0);
 
-        transporter.sendMail({
-          from: '"HRMS Admin" <admin@hrms.com>',
-          to: payroll.employee.email,
-          subject: `Phiếu lương tháng ${month}/${year} - HRMS 4.0`,
-          html: `
-            <div style="font-family: Arial, sans-serif; color: #333;">
-              <h2>Phiếu lương tháng ${month}/${year}</h2>
-              <p>Xin chào <strong>${payroll.employee.fullName}</strong> (${payroll.employee.code}),</p>
-              <p>Phòng Hành chính Nhân sự xin gửi bạn chi tiết bảng lương tháng này:</p>
-              
-              <ul style="list-style: none; padding-left: 0;">
-                <li><strong>Lương cơ bản:</strong> ${formatCurrency(payroll.baseSalary)}</li>
-                <li><strong>Phụ cấp:</strong> ${formatCurrency(payroll.allowance)}</li>
-                <li><strong>Tổng giờ làm thực tế:</strong> ${Number(payroll.workedHours || 0).toFixed(2)} giờ</li>
-                <li><strong>Thưởng OT (150%):</strong> <span style="color: green;">${formatCurrency(payroll.overtimePay)}</span></li>
-                <li><strong>Khấu trừ &amp; Thuế:</strong> <span style="color: red;">${formatCurrency(Number(payroll.deductions) + Number(payroll.tax))}</span></li>
-                <li><strong>Ứng lương:</strong> <span style="color: red;">${formatCurrency(payroll.advancePayment)}</span></li>
-                <li><h3 style="color: #2563eb;">Thực nhận: ${formatCurrency(payroll.netSalary)}</h3></li>
-              </ul>
-              
-              <h3>Chi tiết điểm danh (Check-in/Check-out)</h3>
-              ${attendanceHtml}
-              
-              <p style="margin-top: 20px;">Trân trọng,<br/>Phòng Hành chính Nhân sự</p>
-            </div>
-          `
-        }).catch(err => console.error('Lỗi gửi mail bảng lương:', err.message));
-        
-        sentCount++;
+        if (payroll.employee?.email) {
+          transporter.sendMail({
+            from: '"HRMS Admin" <admin@hrms.com>',
+            to: payroll.employee.email,
+            subject: `Phiếu lương tháng ${month}/${year} - HRMS 4.0`,
+            html: `
+              <div style="font-family: Arial, sans-serif; color: #333;">
+                <h2>Phiếu lương tháng ${month}/${year}</h2>
+                <p>Xin chào <strong>${payroll.employee.fullName}</strong> (${payroll.employee.code}),</p>
+                <p>Phòng Hành chính Nhân sự xin gửi bạn chi tiết bảng lương tháng này:</p>
+                
+                <ul style="list-style: none; padding-left: 0;">
+                  <li><strong>Lương cơ bản:</strong> ${formatCurrency(payroll.baseSalary)}</li>
+                  <li><strong>Phụ cấp:</strong> ${formatCurrency(payroll.allowance)}</li>
+                  <li><strong>Tổng giờ làm thực tế:</strong> ${Number(payroll.workedHours || 0).toFixed(2)} giờ</li>
+                  <li><strong>Thưởng OT (150%):</strong> <span style="color: green;">${formatCurrency(payroll.overtimePay)}</span></li>
+                  <li><strong>Khấu trừ &amp; Thuế:</strong> <span style="color: red;">${formatCurrency(Number(payroll.deductions) + Number(payroll.tax))}</span></li>
+                  <li><strong>Ứng lương:</strong> <span style="color: red;">${formatCurrency(payroll.advancePayment)}</span></li>
+                  <li><h3 style="color: #2563eb;">Thực nhận: ${formatCurrency(payroll.netSalary)}</h3></li>
+                </ul>
+                
+                <h3>Chi tiết điểm danh (Check-in/Check-out)</h3>
+                ${attendanceHtml}
+                
+                <p style="margin-top: 20px;">Trân trọng,<br/>Phòng Hành chính Nhân sự</p>
+              </div>
+            `
+          }).catch(err => console.error('Lỗi gửi mail bảng lương:', err.message));
+          
+          sentCount++;
+        }
       }
 
       res.json({ message: `Đã duyệt bảng lương và gửi ${sentCount} email thành công!` });
@@ -530,9 +572,9 @@ class PayrollController {
 
       payrolls.forEach(p => {
         worksheet.addRow({
-          code: p.employee.code,
-          fullName: p.employee.fullName,
-          department: p.employee.department,
+          code: p.employee?.code || '',
+          fullName: p.employee?.fullName || '',
+          department: p.employee?.department || '',
           baseSalary: p.baseSalary,
           allowance: p.allowance,
           workedHours: p.workedHours,

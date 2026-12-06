@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
 import { Input } from '../../components/ui/Input/Input';
+import { Modal } from '../../components/ui/Modal/Modal';
 import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { toast } from '../../stores/useToastStore';
 import { Plus, Edit2, Trash2, Building2 } from 'lucide-react';
@@ -12,15 +13,15 @@ export function DepartmentTab() {
   const [isLoading, setIsLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [editItem, setEditItem] = useState<any>(null);
-  
+
   const [formData, setFormData] = useState({ name: '', description: '' });
 
   const fetchDepartments = async () => {
     setIsLoading(true);
     try {
       const res = await api.get('/departments');
-      setDepartments(res.data);
-    } catch (error) {
+      setDepartments(Array.isArray(res.data) ? res.data : res.data?.data || []);
+    } catch {
       toast.error('Lỗi khi tải danh sách phòng ban');
     } finally {
       setIsLoading(false);
@@ -54,69 +55,89 @@ export function DepartmentTab() {
       await api.delete(`/departments/${id}`);
       toast.success('Xóa phòng ban thành công');
       fetchDepartments();
-    } catch (error: any) {
+    } catch {
       toast.error('Lỗi khi xóa phòng ban');
     }
   };
 
   const columns: ColumnDef<any>[] = [
     { accessor: 'id', label: 'ID' },
-    { accessor: 'name', label: 'Tên phòng ban' },
+    { accessor: 'name', label: 'Tên phòng ban', render: (item) => <span className="font-semibold">{item.name}</span> },
     { accessor: 'description', label: 'Mô tả' },
-    { 
-      accessor: 'actions', 
+    {
+      accessor: 'actions',
       label: 'Hành động',
       render: (item) => (
         <div className="flex gap-2">
-          <Button variant="ghost" size="sm" onClick={() => { setEditItem(item); setFormData({ name: item.name, description: item.description || '' }); setShowModal(true); }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setEditItem(item);
+              setFormData({ name: item.name, description: item.description || '' });
+              setShowModal(true);
+            }}
+            title="Chỉnh sửa"
+          >
             <Edit2 className="w-4 h-4 text-blue-500" />
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => handleDelete(item.id)}>
+          <Button variant="ghost" size="sm" onClick={() => handleDelete(item.id)} title="Xóa">
             <Trash2 className="w-4 h-4 text-red-500" />
           </Button>
         </div>
-      )
-    }
+      ),
+    },
   ];
 
   return (
     <Card className="animate-fade-in">
       <CardHeader className="flex flex-row justify-between items-center">
         <CardTitle className="flex items-center gap-2">
-          <Building2 className="w-5 h-5" /> Quản lý Phòng ban
+          <Building2 className="w-5 h-5 text-brand-500" /> Quản lý Phòng ban
         </CardTitle>
-        <Button size="sm" onClick={() => { setEditItem(null); setFormData({ name: '', description: '' }); setShowModal(true); }}>
+        <Button
+          size="sm"
+          onClick={() => {
+            setEditItem(null);
+            setFormData({ name: '', description: '' });
+            setShowModal(true);
+          }}
+        >
           <Plus className="w-4 h-4 mr-2" /> Thêm phòng ban
         </Button>
       </CardHeader>
-      <CardBody>
-        <Table columns={columns} data={departments} pagination pageSize={10} />
+      <CardBody className="p-0">
+        <Table columns={columns} data={departments} isLoading={isLoading} pagination pageSize={10} />
       </CardBody>
 
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-surface w-full max-w-md rounded-xl shadow-xl p-6">
-            <h3 className="text-xl font-bold mb-4">{editItem ? 'Sửa Phòng ban' : 'Thêm Phòng ban'}</h3>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <Input 
-                label="Tên phòng ban" 
-                required 
-                value={formData.name} 
-                onChange={e => setFormData({ ...formData, name: e.target.value })}
-              />
-              <Input 
-                label="Mô tả" 
-                value={formData.description} 
-                onChange={e => setFormData({ ...formData, description: e.target.value })}
-              />
-              <div className="flex justify-end gap-3 mt-6">
-                <Button variant="outline" type="button" onClick={() => setShowModal(false)}>Hủy</Button>
-                <Button variant="primary" type="submit">Lưu</Button>
-              </div>
-            </form>
+      <Modal
+        isOpen={showModal}
+        onClose={() => setShowModal(false)}
+        title={editItem ? 'Sửa Phòng ban' : 'Thêm Phòng ban'}
+        size="sm"
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="Tên phòng ban"
+            required
+            value={formData.name}
+            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+          />
+          <Input
+            label="Mô tả"
+            value={formData.description}
+            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+          />
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="outline" type="button" onClick={() => setShowModal(false)}>
+              Hủy
+            </Button>
+            <Button variant="primary" type="submit">
+              Lưu
+            </Button>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
     </Card>
   );
 }

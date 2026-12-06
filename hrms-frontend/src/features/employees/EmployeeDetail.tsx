@@ -6,12 +6,22 @@ import { Badge } from '../../components/ui/Badge/Badge';
 import { Button } from '../../components/ui/Button/Button';
 import { Tabs } from '../../components/ui/Tabs/Tabs';
 import { toast } from '../../stores/useToastStore';
+import { useAuthStore } from '../../stores/useAuthStore';
 import api from '../../services/api';
 import { useState, useEffect } from 'react';
 
 export function EmployeeDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user: currentUser } = useAuthStore();
+
+  const currentUserRole = (currentUser?.role || '').toLowerCase().replace(/\s+/g, '_');
+  const currentUserRoles = (currentUser?.roles || []).map((r: any) =>
+    (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
+  );
+  const allCurrentRoles = [...new Set([currentUserRole, ...currentUserRoles])];
+  const isAdminOrHR = allCurrentRoles.some(r => ['admin', 'hr_manager'].includes(r));
+  const canViewSalary = allCurrentRoles.some(r => ['admin', 'hr_manager', 'accountant'].includes(r));
 
   const [employee, setEmployee] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -25,13 +35,24 @@ export function EmployeeDetail() {
     const fetchEmployee = async () => {
       try {
         const res = await api.get(`/employees/${id}`);
+        const rolePriority: Record<string, number> = {
+          admin: 1, hr_manager: 2, department_manager: 3, team_lead: 4, accountant: 5, employee: 6
+        };
+        const roleLabels: Record<string, string> = {
+          admin: 'Admin / Ban Giám Đốc', hr_manager: 'Quản lý HR', department_manager: 'Trưởng phòng',
+          team_lead: 'Trưởng nhóm', accountant: 'Kế toán', employee: 'Nhân viên'
+        };
+        const sortedRoleNames = [...(res.data.roles || [])]
+          .map((r: any) => r.name)
+          .sort((a: string, b: string) => (rolePriority[a] || 99) - (rolePriority[b] || 99));
+        const topRole = sortedRoleNames[0] || 'employee';
         setEmployee({
           ...res.data,
           name: res.data.fullName,
-          role: res.data.position || res.data.roles?.[0]?.name || 'employee',
+          role: res.data.position || roleLabels[topRole] || topRole,
           location: 'Văn phòng chính',
           phone: res.data.phone || 'Chưa cập nhật',
-          joinDate: res.data.joinDate || 'Chưa cập nhật'
+          joinDate: res.data.joinDate || ''
         });
       } catch (err) {
         toast.error('Không tải được thông tin nhân viên');
@@ -109,9 +130,10 @@ export function EmployeeDetail() {
 
   useEffect(() => {
     const fetchSalary = async () => {
+      if (!canViewSalary || !id) return;
       try {
         setLoadingSalary(true);
-        const res = await api.get(`/employees/${id || employee.id}/salary`);
+        const res = await api.get(`/employees/${id}/salary`);
         if (res.data) {
           setSalaryForm({
             baseSalary: res.data.baseSalary,
@@ -128,7 +150,7 @@ export function EmployeeDetail() {
       }
     };
     fetchSalary();
-  }, [id]);
+  }, [id, canViewSalary]);
 
   const handleSaveSalary = async () => {
     try {
@@ -289,18 +311,22 @@ export function EmployeeDetail() {
         <div className="flex-1">
           <div className="flex items-center gap-3 mb-1">
             <h1 className="text-h2 font-bold">{employee.name}</h1>
-            <Badge variant="active">Đang làm việc</Badge>
+            <Badge variant={employee.status === 'active' ? 'active' : employee.status === 'probation' ? 'pending' : 'inactive'}>
+              {employee.status === 'active' ? 'Đang làm việc' : employee.status === 'probation' ? 'Thử việc' : employee.status === 'resigned' ? 'Đã nghỉ việc' : 'Tạm ngưng'}
+            </Badge>
           </div>
           <p className="text-text-sec text-lg">{employee.role} &middot; {employee.department}</p>
         </div>
-        <div className="flex gap-2 mt-4 md:mt-0">
-          <Button variant="outline" onClick={() => { 
-            setEditForm({ fullName: employee.fullName, department: employee.department, status: employee.status, position: employee.position || '', joinDate: employee.joinDate || '' });
-            setShowEditModal(true);
-          }}>Sửa hồ sơ</Button>
-          <Button variant="outline" className="text-orange-500 border-orange-200 hover:bg-orange-50" onClick={handleForceLogout}>Đăng xuất</Button>
-          <Button variant="outline" className="text-red-500 border-red-200 hover:bg-red-50" onClick={handleDeleteEmployee}>Xóa</Button>
-        </div>
+        {isAdminOrHR && (
+          <div className="flex gap-2 mt-4 md:mt-0">
+            <Button variant="outline" onClick={() => { 
+              setEditForm({ fullName: employee.fullName, department: employee.department, status: employee.status, position: employee.position || '', joinDate: employee.joinDate ? String(employee.joinDate).slice(0, 10) : '' });
+              setShowEditModal(true);
+            }}>Sửa hồ sơ</Button>
+            <Button variant="outline" className="text-orange-500 border-orange-200 hover:bg-orange-50" onClick={handleForceLogout}>Đăng xuất</Button>
+            <Button variant="outline" className="text-red-500 border-red-200 hover:bg-red-50" onClick={handleDeleteEmployee}>Xóa</Button>
+          </div>
+        )}
       </div>
 
       {/* Main Content Layout Pattern C */}

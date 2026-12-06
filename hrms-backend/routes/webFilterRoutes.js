@@ -25,6 +25,7 @@ router.post('/extension-status/:employeeId/toggle', authMiddleware, roleMiddlewa
 router.get('/anomaly-status', authMiddleware, roleMiddleware('admin', 'hr_manager'), webFilterController.getAnomalyStatus);
 router.post('/unlock/:employeeId', authMiddleware, roleMiddleware('admin', 'hr_manager'), webFilterController.unlockEmployee);
 router.get('/violations', authMiddleware, roleMiddleware('admin', 'hr_manager'), webFilterController.getViolations);
+router.post('/request-violation-explanation', authMiddleware, roleMiddleware('admin', 'hr_manager'), webFilterController.requestViolationExplanation);
 router.post('/review-violation', authMiddleware, roleMiddleware('admin', 'hr_manager'), webFilterController.reviewViolation);
 
 module.exports = router;

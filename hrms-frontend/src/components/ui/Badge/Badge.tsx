@@ -12,9 +12,9 @@ export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
       default: 'bg-surface-alt text-text-primary border border-border',
       active: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
       inactive: 'bg-surface-alt text-text-muted',
-      pending: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30',
-      danger: 'bg-red-100 text-red-700 dark:bg-red-900/30',
-      info: 'bg-brand-100 text-brand-700 dark:bg-brand-900/30',
+      pending: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300',
+      danger: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+      info: 'bg-brand-100 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300',
       warning: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
       outline: 'border border-border text-text-sec bg-transparent',
     };

@@ -233,6 +233,29 @@ export function WebFilterTab() {
     }
   };
 
+  const handleRequestViolationExplanation = async (log: any) => {
+    try {
+      const emp = resolveLogEmployee(log);
+      const targetEmployeeId = log.employeeId || emp?.id;
+      if (!targetEmployeeId) {
+        toast.error('Lỗi', 'Không xác định được nhân viên để yêu cầu giải trình');
+        return;
+      }
+      await api.post('/web-filters/request-violation-explanation', {
+        employeeId: targetEmployeeId,
+        url: log.url,
+        timestamp: log.timestamp
+      });
+      toast.success(
+        'Đã tạo yêu cầu giải trình',
+        `Đã ghi nhận vào mục "Giải trình Vi phạm" cho ${emp?.fullName || emp?.username || 'nhân viên'}`
+      );
+      window.dispatchEvent(new CustomEvent('new_violation_submitted'));
+    } catch (error: any) {
+      toast.error('Lỗi', error?.response?.data?.message || 'Không thể tạo yêu cầu giải trình');
+    }
+  };
+
   const ruleColumns: ColumnDef<any>[] = [
     { accessor: 'urlPattern', label: 'URL Pattern', render: (item) => <code className="text-sm bg-surface-alt px-1 py-0.5 rounded">{item.urlPattern}</code> },
     { accessor: 'exemptions', label: 'Ngoại lệ (Được phép truy cập)', render: (item) => (
@@ -291,13 +314,18 @@ export function WebFilterTab() {
       </a>
     )},
     { accessor: 'system', label: 'Thiết bị & Trình duyệt', render: (item) => <span className="text-xs text-text-sec">{item.os || 'N/A'} - {item.browser || 'N/A'} <br/>IP: {item.ipAddress || 'N/A'}</span> },
-    { accessor: 'action', label: 'Kết quả', render: (item) => (
-      <div className="flex items-center gap-2">
+    { accessor: 'action', label: 'Kết quả & Thao tác', render: (item) => (
+      <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={item.action === 'blocked' ? 'danger' : 'active'}>{item.action === 'blocked' ? 'Bị chặn' : 'Hợp lệ'}</Badge>
         {item.action === 'blocked' && (
-          <Button variant="ghost" size="sm" onClick={() => handleSendWarning(item)} className="text-red-500 hover:text-red-600 hover:bg-red-50 px-2 py-1 text-xs">
-            Cảnh báo
-          </Button>
+          <>
+            <Button variant="ghost" size="sm" onClick={() => handleSendWarning(item)} className="text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 px-2 py-1 text-xs">
+              Cảnh báo
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => handleRequestViolationExplanation(item)} className="text-brand-600 border-brand-200 hover:bg-brand-50 dark:hover:bg-brand-950/30 px-2 py-1 text-xs">
+              Yêu cầu giải trình
+            </Button>
+          </>
         )}
       </div>
     )},

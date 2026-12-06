@@ -132,12 +132,24 @@ exports.toggleEmployeeAdmin = async (req, res) => {
     const { employeeId } = req.params;
     const { isAdmin } = req.body;
 
+    if (!isAdmin && String(employeeId) === String(req.user.id)) {
+      return res.status(400).json({ message: 'Bạn không thể tự tước quyền Admin của chính mình.' });
+    }
+
+    const { Role } = require('../models');
     const employee = await Employee.findByPk(employeeId);
     if (!employee) return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
 
-    await employee.update({ isAdmin });
+    const adminRole = await Role.findOne({ where: { name: 'admin' } });
+    if (!adminRole) return res.status(404).json({ message: 'Không tìm thấy role admin trong hệ thống' });
 
-    res.json({ message: `Đã ${isAdmin ? 'CẤP' : 'TUỚC'} quyền Admin tối cao cho ${employee.fullName}` });
+    if (isAdmin) {
+      await employee.addRole(adminRole);
+    } else {
+      await employee.removeRole(adminRole);
+    }
+
+    res.json({ message: `Đã ${isAdmin ? 'CẤP' : 'TƯỚC'} quyền Admin tối cao cho ${employee.fullName}` });
   } catch (error) {
     res.status(500).json({ message: 'Lỗi server', error: error.message });
   }

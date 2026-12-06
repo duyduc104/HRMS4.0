@@ -36,7 +36,7 @@ const app = express();
 // Middleware config
 // Enable CORS for React JS frontend (Assuming it runs on port 5173 for Vite or 3000 for CRA)
 const corsOptions = {
-  origin: ['http://localhost:5173'],
+  origin: ['http://localhost:5173', 'http://127.0.0.1:5173', process.env.FRONTEND_URL].filter(Boolean),
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   credentials: true

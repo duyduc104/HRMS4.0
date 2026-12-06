@@ -1,19 +1,22 @@
 import { useState, useEffect } from 'react';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { toast } from '../../stores/useToastStore';
-import { ShieldAlert, Send } from 'lucide-react';
+import { ShieldAlert, Send, LogOut } from 'lucide-react';
 import { Button } from '../ui/Button/Button';
 import api from '../../services/api';
 
 export function SecurityViolationGuard({ children }: { children: React.ReactNode }) {
-  const { user } = useAuthStore();
+  const { user, logout } = useAuthStore();
   const [violation, setViolation] = useState<any>(null);
   const [explanation, setExplanation] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
     
     const checkViolation = async () => {
       try {
@@ -77,16 +80,30 @@ export function SecurityViolationGuard({ children }: { children: React.ReactNode
     return (
       <div className="fixed inset-0 z-[9999] bg-bg flex items-center justify-center p-4">
         <div className="max-w-2xl w-full bg-surface rounded-2xl shadow-xl overflow-hidden border border-border">
-          <div className="bg-danger/10 p-6 flex items-center gap-4 border-b border-border">
-            <div className="w-12 h-12 bg-danger/20 rounded-full flex items-center justify-center text-danger">
-              <ShieldAlert className="w-7 h-7" />
+          <div className="bg-danger/10 p-6 flex items-center justify-between gap-4 border-b border-border">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 bg-danger/20 rounded-full flex items-center justify-center text-danger shrink-0">
+                <ShieldAlert className="w-7 h-7" />
+              </div>
+              <div>
+                <h2 className="text-h3 font-bold text-danger">ĐÌNH CHỈ TRUY CẬP (VI PHẠM BẢO MẬT)</h2>
+                <p className="text-text-sec text-sm mt-1">
+                  Tài khoản của bạn đã bị khóa do cố tình truy cập các trang web độc hại bị cấm.
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-h3 font-bold text-danger">ĐÌNH CHỈ TRUY CẬP (VI PHẠM BẢO MẬT)</h2>
-              <p className="text-text-sec text-sm mt-1">
-                Tài khoản của bạn đã bị khóa do cố tình truy cập các trang web độc hại bị cấm.
-              </p>
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                logout();
+                window.location.href = '/login';
+              }}
+              className="shrink-0"
+            >
+              <LogOut className="w-4 h-4 mr-1.5" />
+              Đăng xuất
+            </Button>
           </div>
           
           <div className="p-6 space-y-6">

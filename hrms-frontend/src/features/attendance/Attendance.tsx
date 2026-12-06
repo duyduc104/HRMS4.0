@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { MapPin, Clock, CheckCircle, LogOut, ScanFace, X, Search, Download, TrendingUp, CalendarDays, Bell } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { MapPin, Clock, CheckCircle, LogOut, ScanFace, X, Search, Download, TrendingUp, CalendarDays, Bell, FileText, Mail, Laptop } from 'lucide-react';
 import { Card, CardHeader, CardTitle } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
 import { Badge } from '../../components/ui/Badge/Badge';
@@ -11,6 +12,7 @@ import { attendanceServices } from '../../services/attendance';
 import api from '../../services/api';
 import { AttendanceCalendar } from './AttendanceCalendar';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 
 interface AttendanceRecord {
   id: number;
@@ -26,6 +28,7 @@ interface AttendanceRecord {
 }
 
 export function Attendance() {
+  const navigate = useNavigate();
   const [time, setTime] = useState(new Date());
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
   const gpsPromiseRef = useRef<Promise<{lat: number, lng: number} | null> | null>(null);
@@ -38,13 +41,17 @@ export function Attendance() {
   const [isGettingGPS, setIsGettingGPS] = useState(false);
 
   const { user } = useAuthStore();
+  const { settings, fetchSettings } = useSettingsStore();
+  const isGlobalGpsRequired = settings.REQUIRE_GPS_ATTENDANCE !== 'false';
+  const isUserExemptGps = Boolean((user as any)?.allowRemoteAttendance);
+  const shouldUseGps = isGlobalGpsRequired && !isUserExemptGps;
   const userRole = (user?.role || '').toLowerCase().replace(/\s+/g, '_');
   const userRoles = (user?.roles || []).map((r: any) => 
     (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
   );
   const allRoles = [...new Set([userRole, ...userRoles])];
   const isAdmin = allRoles.includes('admin') || allRoles.includes('hr_manager');
-  const isManager = isAdmin || allRoles.includes('department_manager');
+  const isManager = isAdmin || allRoles.includes('department_manager') || allRoles.includes('team_lead');
 
   // States cho Lịch sử nhân viên (Admin)
   const currentYear = new Date().getFullYear();
@@ -83,10 +90,19 @@ export function Attendance() {
     }
   }, []);
 
-  // Load trạng thái chấm công hôm nay khi mount
+  // Load trạng thái chấm công hôm nay & cấu hình GPS mới nhất khi mount
   useEffect(() => {
     loadTodayAttendance();
-  }, [loadTodayAttendance]);
+    fetchSettings();
+  }, [loadTodayAttendance, fetchSettings]);
+
+  // Khi tắt yêu cầu GPS (chuyển sang chế độ Remote), xoá tọa độ GPS cũ trên phiên hiện tại
+  useEffect(() => {
+    if (!shouldUseGps) {
+      setCurrentLocation(null);
+      gpsPromiseRef.current = Promise.resolve(null);
+    }
+  }, [shouldUseGps]);
 
   const loadMyHistory = useCallback(async () => {
     setIsLoadingHistory(true);
@@ -182,6 +198,13 @@ export function Attendance() {
     setIsScanning(true);
     startVideo(); // Bật camera lập tức
 
+    // Nếu hệ thống đang bật chế độ Remote (tắt GPS bắt buộc) hoặc nhân viên được miễn GPS, bỏ qua lấy GPS cho cả Check-in và Check-out
+    if (!shouldUseGps) {
+      setCurrentLocation(null);
+      gpsPromiseRef.current = Promise.resolve(null);
+      return;
+    }
+
     // Chạy ngầm lấy GPS song song để tiết kiệm thời gian
     if (navigator.geolocation) {
       gpsPromiseRef.current = new Promise((resolve) => {
@@ -225,11 +248,12 @@ export function Attendance() {
     setIsProcessing(true);
     
     try {
-      let latitude = currentLocation?.lat;
-      let longitude = currentLocation?.lng;
+      const gpsRequiredNow = useSettingsStore.getState().settings.REQUIRE_GPS_ATTENDANCE !== 'false' && !isUserExemptGps;
+      let latitude: number | undefined = gpsRequiredNow ? currentLocation?.lat : undefined;
+      let longitude: number | undefined = gpsRequiredNow ? currentLocation?.lng : undefined;
 
-      // Nếu chưa có tọa độ (GPS vẫn đang lấy ngầm), chờ Promise hoàn thành
-      if (!latitude || !longitude) {
+      // Chỉ chờ lấy tọa độ GPS nếu hệ thống đang BẬT yêu cầu GPS
+      if (gpsRequiredNow && (!latitude || !longitude)) {
         if (gpsPromiseRef.current) {
           const loc = await gpsPromiseRef.current;
           if (loc) {
@@ -530,13 +554,29 @@ export function Attendance() {
               <MiniAttendanceCalendar records={myHistory} />
             </Card>
 
-            {/* Card 3: GPS Status */}
+            {/* Card 3: GPS / Remote Status */}
             <Card className="p-5">
               <div className="flex items-center gap-2 mb-3">
-                <div className="p-2 bg-green-50 text-green-600 rounded-full"><MapPin className="w-5 h-5" /></div>
-                <span className="font-semibold text-sm">Trạng thái Vị trí (GPS)</span>
+                <div className={`p-2 rounded-full ${shouldUseGps ? 'bg-green-50 dark:bg-green-950/30 text-green-600' : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600'}`}>
+                  {shouldUseGps ? <MapPin className="w-5 h-5" /> : <Laptop className="w-5 h-5" />}
+                </div>
+                <span className="font-semibold text-sm">
+                  {shouldUseGps ? 'Trạng thái Vị trí (GPS)' : 'Chế độ Chấm công Remote'}
+                </span>
               </div>
-              {isGettingGPS ? (
+              {!shouldUseGps ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse inline-block"></span>
+                    <span className="font-medium">Đang cho phép Check-in & Check-out từ xa (Remote)</span>
+                  </div>
+                  <p className="text-xs text-text-sec bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/50 rounded-lg p-3 leading-relaxed">
+                    {!isGlobalGpsRequired
+                      ? 'Quản trị viên đã tắt yêu cầu định vị GPS văn phòng. Bạn có thể Check-in và Check-out trực tiếp bằng Face ID ở bất kỳ đâu (không kiểm tra vị trí GPS).'
+                      : 'Tài khoản của bạn được cấp quyền chấm công từ xa (Remote), không cần bật định vị GPS khi Check-in và Check-out.'}
+                  </p>
+                </div>
+              ) : isGettingGPS ? (
                 <div className="flex items-center gap-2 text-sm text-green-600 animate-pulse">
                   <div className="w-4 h-4 border-2 border-green-500 border-t-transparent rounded-full animate-spin" />
                   Đang xác định vị trí...
@@ -709,7 +749,49 @@ export function Attendance() {
                     { accessor: 'department', label: 'Phòng ban', render: (item) => <span>{item.employee?.department || '—'}</span> },
                     { accessor: 'checkInTime', label: 'Giờ vào', render: (item) => <span className="font-mono">{item.checkInTime ? new Date(item.checkInTime).toLocaleTimeString('vi-VN') : '—'}</span> },
                     { accessor: 'checkOutTime', label: 'Giờ ra', render: (item) => <span className="font-mono">{item.checkOutTime ? new Date(item.checkOutTime).toLocaleTimeString('vi-VN') : '—'}</span> },
-                    { accessor: 'status', label: 'Trạng thái', render: (item) => <Badge variant={item.status === 'Present' ? 'active' : item.status === 'Leave' ? 'default' : 'danger'}>{item.status === 'Present' ? 'Đúng giờ' : item.status === 'Late' ? 'Đi trễ' : item.status === 'Leave' ? 'Nghỉ phép' : item.status}</Badge> }
+                    { accessor: 'status', label: 'Trạng thái', render: (item) => <Badge variant={item.status === 'Present' ? 'active' : item.status === 'Leave' ? 'default' : 'danger'}>{item.status === 'Present' ? 'Đúng giờ' : item.status === 'Late' ? 'Đi trễ' : item.status === 'Leave' ? 'Nghỉ phép' : item.status}</Badge> },
+                    {
+                      accessor: 'actions',
+                      label: 'Giải trình',
+                      render: (item: any) => {
+                        const isLeaveVirtual = String(item.id || '').startsWith('leave-');
+                        const needsExplanation = !isLeaveVirtual && (item.status === 'Late' || item.status === 'Absent' || (item.checkInTime && !item.checkOutTime));
+                        if (!needsExplanation) return <span className="text-xs text-text-muted">—</span>;
+
+                        const isOwnRecord = String(item.employeeId || item.employee?.id) === String(user?.id);
+                        if (isOwnRecord) {
+                          return (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => navigate(`/explanation/${item.id}`)}
+                            >
+                              <FileText className="w-3.5 h-3.5 mr-1" /> Gửi giải trình
+                            </Button>
+                          );
+                        }
+                        if (isManager) {
+                          return (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-950/30"
+                              onClick={async () => {
+                                try {
+                                  await api.post(`/attendance/${item.id}/request-explanation`);
+                                  toast.success('Đã gửi email yêu cầu nhân viên nộp giải trình (duyệt qua 3 cấp)');
+                                } catch (err: any) {
+                                  toast.error(err?.response?.data?.message || 'Không thể gửi yêu cầu giải trình');
+                                }
+                              }}
+                            >
+                              <Mail className="w-3.5 h-3.5 mr-1" /> Yêu cầu giải trình
+                            </Button>
+                          );
+                        }
+                        return <span className="text-xs text-text-muted">—</span>;
+                      }
+                    }
                   ]} 
                   data={filteredHistory} 
                   pagination pageSize={10}

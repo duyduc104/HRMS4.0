@@ -28,6 +28,14 @@ const AttendanceExplanation = sequelize.define('AttendanceExplanation', {
     type: DataTypes.STRING(50),
     defaultValue: 'Pending',
   },
+  teamLeadApprovedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
+  teamLeadApprovedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
   managerApprovedBy: {
     type: DataTypes.UUID,
     allowNull: true,
@@ -50,6 +58,14 @@ const AttendanceExplanation = sequelize.define('AttendanceExplanation', {
   },
   rejectionReason: {
     type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  proposedCheckIn: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  proposedCheckOut: {
+    type: DataTypes.DATE,
     allowNull: true,
   }
 }, {

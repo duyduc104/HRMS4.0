@@ -31,24 +31,32 @@ export function EmployeeDashboard() {
   useEffect(() => {
     // 2.1 Fetch Ngày phép & Lịch sử đơn phép
     leaveServices.getMyLeaves().then(leaves => {
-      // Tính ngày phép đã dùng
+      // Tính ngày phép năm hiện tại đã dùng (loại trừ T7, CN và tính đủ Pending_HR/Pending_Admin)
+      const currentYear = new Date().getFullYear();
       const used = leaves
-        .filter((l: any) => l.leaveType === 'Annual' && (l.status === 'Approved' || l.status === 'Pending'))
+        .filter((l: any) => {
+          const year = new Date(l.startDate).getFullYear();
+          return l.leaveType === 'Annual' && year === currentYear && ['Approved', 'Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(l.status);
+        })
         .reduce((total: number, l: any) => {
           const start = new Date(l.startDate);
           const end = new Date(l.endDate);
           const startDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
           const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-          const diffDays = Math.round((endDay.getTime() - startDay.getTime()) / (1000 * 60 * 60 * 24));
-          
-          let days = 1;
-          if (diffDays === 0) {
+          if (startDay.getTime() === endDay.getTime()) {
+            const dow = startDay.getDay();
+            if (dow === 0 || dow === 6) return total;
             const hours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-            days = hours <= 4.5 ? 0.5 : 1;
-          } else {
-            days = diffDays + 1;
+            return total + (hours > 0 && hours <= 4.5 ? 0.5 : 1);
           }
-          return total + days;
+          let workDays = 0;
+          const cur = new Date(startDay);
+          while (cur <= endDay) {
+            const dow = cur.getDay();
+            if (dow !== 0 && dow !== 6) workDays++;
+            cur.setDate(cur.getDate() + 1);
+          }
+          return total + workDays;
         }, 0);
       setAnnualUsed(used);
 
@@ -332,9 +340,11 @@ export function EmployeeDashboard() {
                 <p className="text-sm font-medium text-brand-700 dark:text-brand-400">Bạn cần hỗ trợ?</p>
                 <p className="text-xs text-brand-600/70 mt-0.5">Hỏi đáp với HR Bot</p>
               </div>
-              <Button size="sm" variant="outline" className="border-brand-300 text-brand-600 rounded-full px-3">
-                Chat ngay <ArrowRight className="w-3 h-3 ml-1" />
-              </Button>
+              <Link to="/chat">
+                <Button size="sm" variant="outline" className="border-brand-300 text-brand-600 rounded-full px-3">
+                  Chat ngay <ArrowRight className="w-3 h-3 ml-1" />
+                </Button>
+              </Link>
             </CardBody>
           </Card>
         </div>

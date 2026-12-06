@@ -277,7 +277,7 @@ class AnalyticsController {
 
       const counts = await Leave.findAll({
         where: {
-          status: { [Op.in]: ['Approved', 'Pending', 'Pending_HR', 'Pending_Admin'] },
+          status: { [Op.in]: ['Approved', 'Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'] },
           startDate: { [Op.lte]: yearEnd },
           endDate: { [Op.gte]: yearStart }
         },

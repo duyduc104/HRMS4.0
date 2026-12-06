@@ -142,7 +142,7 @@ export function AppRouter() {
           <Route path="/payroll" element={<Payroll />} />
         </Route>
 
-        <Route element={<FeatureRoute featureKey="ENABLE_ONBOARDING" defaultEnabled={false} />}>
+        <Route element={<FeatureRoute featureKey="ENABLE_ONBOARDING" defaultEnabled={true} />}>
           <Route path="/onboarding" element={<Onboarding />} />
         </Route>
 
@@ -162,8 +162,8 @@ export function AppRouter() {
         <Route path="/documents" element={<DocumentsPage />} />
       </Route>
 
-      {/* Admin, HR Manager, Department Manager Only */}
-      <Route element={<RoleProtectedRoute allowedRoles={['admin', 'hr_manager', 'department_manager']} />}>
+      {/* Admin, HR Manager, Department Manager, Team Lead, Accountant */}
+      <Route element={<RoleProtectedRoute allowedRoles={['admin', 'hr_manager', 'department_manager', 'team_lead', 'accountant']} />}>
         <Route element={<FeatureRoute featureKey="ENABLE_EMPLOYEES" />}>
           <Route path="/employees" element={<EmployeeList />} />
           <Route path="/employees/:id" element={<EmployeeDetail />} />

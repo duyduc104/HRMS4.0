@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
-import { Send, User, MessageCircle, Search, Paperclip, X, Reply, Code } from 'lucide-react';
+import { Send, User, MessageCircle, Search, Paperclip, X, Reply, Code, ArrowLeft } from 'lucide-react';
 import api from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
 import ReactMarkdown from 'react-markdown';
@@ -58,7 +58,11 @@ export function InternalChat() {
   const currentUserId = user?.id?.toString() || '';
   const activeChatIdRef = useRef(activeChatId);
   const currentUserIdRef = useRef(currentUserId);
-  const backendUrl = '/';
+  const backendUrl = import.meta.env.VITE_API_URL
+    ? import.meta.env.VITE_API_URL.replace('/api', '')
+    : window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? 'http://127.0.0.1:5000'
+      : window.location.origin;
 
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -84,7 +88,7 @@ export function InternalChat() {
     const newSocket = io(backendUrl, {
       auth: { token },
       extraHeaders: { 'ngrok-skip-browser-warning': 'true' },
-      transports: ['websocket']
+      transports: ['websocket', 'polling']
     });
 
     newSocket.on('receive_message', (data: Message) => {
@@ -98,10 +102,10 @@ export function InternalChat() {
     });
 
     setSocket(newSocket);
-    api.get('/employees').then(res => setEmployees(res.data)).catch(console.error);
+    api.get('/employees').then(res => setEmployees(Array.isArray(res.data) ? res.data : res.data?.data || [])).catch(console.error);
 
     return () => { newSocket.disconnect(); };
-  }, [user]);
+  }, [user, token]);
 
   // Load chat history when switching active chat
   useEffect(() => {
@@ -122,6 +126,7 @@ export function InternalChat() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
       const file = e.target.files[0];
       setSelectedFile(file);
       setPreviewUrl(URL.createObjectURL(file));
@@ -129,6 +134,7 @@ export function InternalChat() {
   };
 
   const removeFile = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(null);
     setPreviewUrl(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -146,6 +152,7 @@ export function InternalChat() {
     if ((!input.trim() && !selectedFile) || !user) return;
     
     setIsUploading(true);
+    const currentInput = input;
     let uploadedUrl = '';
     let msgType = 'text';
 
@@ -162,19 +169,16 @@ export function InternalChat() {
       
       const msgData = {
         receiverId: activeChatId,
-        content: input,
+        content: currentInput,
         type: msgType,
         fileUrl: uploadedUrl,
         replyToId: replyingTo?.id || null
       };
       
-      const currentInput = input;
+      const res = await api.post('/chat/send', msgData);
       setInput('');
       removeFile();
       setReplyingTo(null);
-
-      const res = await api.post('/chat/send', msgData);
-      
       setMessages(prev => [...prev, res.data.sentMessage]);
     } catch (error) {
       console.error('Lỗi khi gửi tin nhắn qua API:', error);
@@ -212,7 +216,11 @@ export function InternalChat() {
         )}
         
         {msg.type === 'image' && msg.fileUrl && (
-          <img src={backendUrl + msg.fileUrl} alt="attachment" className="max-w-full h-auto rounded-lg mb-2 max-h-[250px] object-cover" />
+          <img
+            src={msg.fileUrl.startsWith('http') || msg.fileUrl.startsWith('/') ? msg.fileUrl : `${backendUrl}${msg.fileUrl}`}
+            alt="attachment"
+            className="max-w-full h-auto rounded-lg mb-2 max-h-[250px] object-cover"
+          />
         )}
         
         {msg.content && (
@@ -238,7 +246,7 @@ export function InternalChat() {
                   }
                   // Inline code
                   return (
-                    <code className="bg-black/10 dark:bg-white/10 px-1.5 py-0.5 rounded text-[13px] break-words font-mono text-brand-600 dark:text-brand-400" {...props}>
+                    <code className={`px-1.5 py-0.5 rounded text-[13px] break-words font-mono ${isMe ? 'bg-white/20 text-white' : 'bg-black/10 dark:bg-white/10 text-brand-600 dark:text-brand-400'}`} {...props}>
                       {children}
                     </code>
                   );
@@ -257,7 +265,7 @@ export function InternalChat() {
     <div className="flex flex-col md:flex-row h-[calc(100vh-140px)] bg-surface rounded-xl shadow-sm border border-border overflow-hidden">
       
       {/* LEFT COLUMN: CONTACTS */}
-      <div className="w-full md:w-1/3 lg:w-1/4 border-r border-border flex flex-col bg-surface-alt">
+      <div className={`${activeChatId ? 'hidden md:flex' : 'flex'} w-full md:w-1/3 lg:w-1/4 border-r border-border flex-col bg-surface-alt h-full`}>
         <div className="p-4 border-b border-border bg-surface flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <MessageCircle className="w-5 h-5 text-brand-500" />
@@ -313,11 +321,19 @@ export function InternalChat() {
       </div>
 
       {/* RIGHT COLUMN: CHAT BOX */}
-      <div className="w-full md:w-2/3 lg:w-3/4 flex flex-col relative bg-surface">
+      <div className={`${activeChatId ? 'flex' : 'hidden md:flex'} w-full md:w-2/3 lg:w-3/4 flex-col relative bg-surface h-full`}>
         {activeChatId ? (
           <>
             {/* Chat Header */}
             <div className="p-4 border-b border-border font-bold bg-surface z-10 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveChatId('')}
+                className="md:hidden p-1.5 -ml-1 rounded-lg hover:bg-surface-alt text-text-sec"
+                title="Quay lại danh sách"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
               <div className="w-8 h-8 bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-full flex items-center justify-center shrink-0">
                 <User className="w-5 h-5" />
               </div>

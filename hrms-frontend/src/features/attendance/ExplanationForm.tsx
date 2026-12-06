@@ -82,7 +82,7 @@ export function ExplanationForm() {
               )}
 
               <p className="text-sm text-text-sec mb-4">
-                Vui lòng nhập lý do vắng mặt hoặc đi muộn. Phản hồi của bạn sẽ được gửi đến Ban Giám đốc và bộ phận Nhân sự.
+                Vui lòng nhập lý do vắng mặt, đi muộn hoặc quên chấm công. Đơn giải trình sẽ được xét duyệt bắt buộc theo thứ tự: <strong>Trưởng nhóm (Cấp 1) → Trưởng phòng (Cấp 2 - Chốt)</strong> trước khi cập nhật bảng chấm công (Ban Giám Đốc xem theo dõi).
               </p>
               <form onSubmit={handleSubmit}>
                 <textarea

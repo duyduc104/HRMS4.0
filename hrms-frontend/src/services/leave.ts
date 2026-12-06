@@ -24,8 +24,8 @@ export const leaveServices = {
     return response.data;
   },
   // Ham nay dung de tu choi don xin nghi phep
-  rejectLeave: async (id: number) => {
-    const response = await api.put(`/leaves/${id}/reject`);
+  rejectLeave: async (id: number, reason?: string) => {
+    const response = await api.put(`/leaves/${id}/reject`, { reason });
     return response.data;
   },
   // Ham nay dung de nhan vien tu huy don xin nghi phep dang cho duyet
@@ -55,8 +55,8 @@ export const leaveServices = {
     return response.data;
   },
   // Ham nay dung de tu choi don giai trinh cham cong
-  rejectExplanation: async (id: number) => {
-    const response = await api.put(`/leaves/explanations/${id}/reject`);
+  rejectExplanation: async (id: number, reason?: string) => {
+    const response = await api.put(`/leaves/explanations/${id}/reject`, { reason });
     return response.data;
   }
 };

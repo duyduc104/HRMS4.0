@@ -98,13 +98,17 @@ export function RbactTab() {
     }
   };
 
-  const handleQuickChangeRole = async (empId: string, newRoleName: string) => {
+  const handleQuickChangeRole = async (emp: any, newRoleName: string) => {
     try {
+      const existingRoleNames = (emp.roles || []).map((r: any) => r.name);
+      // Thay thế vai trò đang xem bằng vai trò mới nhưng giữ lại các vai trò khác đang có
+      const keptRoles = existingRoleNames.filter((name: string) => name !== selectedRole?.name);
+      const nextRoles = Array.from(new Set([newRoleName, ...keptRoles, 'employee']));
       await api.put('/roles/assign', {
-        employeeId: empId,
-        roleNames: [newRoleName, 'employee']
+        employeeId: emp.id.toString(),
+        roleNames: nextRoles
       });
-      toast.success('Thành công', 'Đã thay đổi vai trò nhân viên!');
+      toast.success('Thành công', 'Đã cập nhật vai trò nhân viên!');
       fetchInitialData();
     } catch (err: any) {
       toast.error('Lỗi', err.response?.data?.message || 'Không thể đổi vai trò');
@@ -155,6 +159,8 @@ export function RbactTab() {
                         ? 'bg-purple-50 dark:bg-purple-900/20 text-purple-600'
                         : role.name === 'department_manager'
                         ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-600'
+                        : role.name === 'team_lead'
+                        ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600'
                         : 'bg-brand-50 dark:bg-brand-900/20 text-brand-600'
                     }`}>
                       <Shield className="w-6 h-6" />
@@ -205,13 +211,14 @@ export function RbactTab() {
 
                     <div className="flex items-center gap-2">
                       <select 
-                        className="text-xs h-8 px-2 rounded-lg border border-border bg-surface font-medium"
+                        className="text-xs h-8 pl-2.5 pr-8 rounded-lg border border-border bg-surface text-text-primary font-medium"
                         value={selectedRole.name}
-                        onChange={(e) => handleQuickChangeRole(emp.id.toString(), e.target.value)}
+                        onChange={(e) => handleQuickChangeRole(emp, e.target.value)}
                       >
                         <option value="admin">Admin</option>
                         <option value="hr_manager">HR Manager</option>
-                        <option value="department_manager">Department Manager</option>
+                        <option value="department_manager">Department Manager (Trưởng phòng)</option>
+                        <option value="team_lead">Team Lead (Trưởng nhóm)</option>
                         <option value="accountant">Accountant (Kế toán)</option>
                         <option value="employee">Employee</option>
                       </select>
@@ -273,9 +280,10 @@ export function RbactTab() {
 
                 <div className="space-y-2">
                   {[
-                    { name: 'admin', label: 'Admin', desc: 'Toàn quyền quản trị hệ thống' },
+                    { name: 'admin', label: 'Admin (Ban Giám Đốc)', desc: 'Toàn quyền quản trị hệ thống, theo dõi đơn từ toàn cục' },
                     { name: 'hr_manager', label: 'HR Manager', desc: 'Quản lý nhân sự, lương & báo cáo' },
-                    { name: 'department_manager', label: 'Department Manager', desc: 'Quản lý và duyệt đơn phòng ban' },
+                    { name: 'department_manager', label: 'Department Manager (Trưởng phòng)', desc: 'Phê duyệt hoàn tất đơn từ Cấp 2 & quản lý phòng ban' },
+                    { name: 'team_lead', label: 'Team Lead (Trưởng nhóm)', desc: 'Xét duyệt bước đầu đơn nghỉ phép & giải trình Cấp 1' },
                     { name: 'accountant', label: 'Accountant (Kế toán)', desc: 'Quản lý bảng lương, ứng lương & xuất báo cáo' },
                     { name: 'employee', label: 'Employee', desc: 'Quyền nhân viên cơ bản (Mặc định)' }
                   ].map(r => {

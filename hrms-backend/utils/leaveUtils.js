@@ -26,7 +26,8 @@ function calculateLeaveDays(leaves, periodStart = null, periodEnd = null) {
     if (start.getTime() === end.getTime()) {
       if (start.getDay() === 0 || start.getDay() === 6) return; // T7, CN → bỏ qua
       const hours = (new Date(leave.endDate) - new Date(leave.startDate)) / (1000 * 60 * 60);
-      totalDays += hours <= 4.5 ? 0.5 : 1;
+      // Nếu lưu dạng YYYY-MM-DD (không có giờ cụ thể -> hours === 0) thì tính nghỉ cả ngày (1.0)
+      totalDays += (hours > 0 && hours <= 4.5) ? 0.5 : 1;
       return;
     }
 

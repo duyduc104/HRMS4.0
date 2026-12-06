@@ -35,6 +35,8 @@ async function runApprovalMigration() {
 
       // 3. Add or ALTER columns to Leaves
       const leaveColumns = [
+        { name: 'teamLeadApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
+        { name: 'teamLeadApprovedAt', type: 'DATETIMEOFFSET NULL' },
         { name: 'managerApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
         { name: 'managerApprovedAt', type: 'DATETIMEOFFSET NULL' },
         { name: 'hrApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
@@ -61,11 +63,15 @@ async function runApprovalMigration() {
 
       // 4. Add or ALTER columns to AttendanceExplanations
       const expColumns = [
+        { name: 'teamLeadApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
+        { name: 'teamLeadApprovedAt', type: 'DATETIMEOFFSET NULL' },
         { name: 'managerApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
         { name: 'managerApprovedAt', type: 'DATETIMEOFFSET NULL' },
         { name: 'hrApprovedBy', type: 'UNIQUEIDENTIFIER NULL' },
         { name: 'hrApprovedAt', type: 'DATETIMEOFFSET NULL' },
         { name: 'rejectionReason', type: 'NVARCHAR(MAX) NULL' },
+        { name: 'proposedCheckIn', type: 'DATETIMEOFFSET NULL' },
+        { name: 'proposedCheckOut', type: 'DATETIMEOFFSET NULL' },
       ];
 
       for (const col of expColumns) {
@@ -104,6 +110,25 @@ async function runApprovalMigration() {
           console.warn(`[ApprovalMigration] AdvanceRequests.${col.name}:`, colErr.message);
         }
       }
+
+      // 6. Add SePay payment tracking columns to Payrolls
+      const payrollColumns = [
+        { name: 'paymentDate', type: 'DATETIMEOFFSET NULL' },
+        { name: 'transactionRef', type: 'NVARCHAR(100) NULL' },
+      ];
+
+      for (const col of payrollColumns) {
+        try {
+          await sequelize.query(`
+            IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Payrolls') AND name = '${col.name}')
+            BEGIN
+                ALTER TABLE Payrolls ADD ${col.name} ${col.type};
+            END
+          `);
+        } catch (colErr) {
+          console.warn(`[ApprovalMigration] Payrolls.${col.name}:`, colErr.message);
+        }
+      }
     } else {
       // Fallback for other dialects (e.g., MySQL, Postgres)
       try {
@@ -112,6 +137,17 @@ async function runApprovalMigration() {
       try {
         await sequelize.query(`ALTER TABLE AttendanceExplanations MODIFY COLUMN status VARCHAR(50) DEFAULT 'Pending';`);
       } catch (e) {}
+    }
+
+    // Ensure 'team_lead' role exists in Roles table
+    try {
+      const Role = require('../models/Role');
+      await Role.findOrCreate({
+        where: { name: 'team_lead' },
+        defaults: { description: 'Trưởng nhóm chuyên môn: Duyệt đơn nghỉ phép & giải trình Cấp 1' }
+      });
+    } catch (roleErr) {
+      console.warn('[ApprovalMigration] Role team_lead check:', roleErr.message);
     }
 
     console.log('[ApprovalMigration] ✅ Multi-tier approval columns & constraints verified.');

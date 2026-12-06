@@ -42,27 +42,27 @@ export function ScamDetectorTab() {
 
   const getRiskColor = (level: string) => {
     switch (level) {
-      case 'THẤP': return 'text-green-600 bg-green-50 border-green-200';
-      case 'TRUNG BÌNH': return 'text-yellow-600 bg-yellow-50 border-yellow-200';
-      case 'CAO': return 'text-orange-600 bg-orange-50 border-orange-200';
-      case 'RẤT CAO': return 'text-red-600 bg-red-50 border-red-200';
-      default: return 'text-gray-600 bg-gray-50 border-gray-200';
+      case 'THẤP': return 'text-green-600 bg-green-50 border-green-200 dark:bg-green-950/40 dark:border-green-800 dark:text-green-400';
+      case 'TRUNG BÌNH': return 'text-yellow-600 bg-yellow-50 border-yellow-200 dark:bg-yellow-950/40 dark:border-yellow-800 dark:text-yellow-400';
+      case 'CAO': return 'text-orange-600 bg-orange-50 border-orange-200 dark:bg-orange-950/40 dark:border-orange-800 dark:text-orange-400';
+      case 'RẤT CAO': return 'text-red-600 bg-red-50 border-red-200 dark:bg-red-950/40 dark:border-red-800 dark:text-red-400';
+      default: return 'text-text-sec bg-surface-alt border-border';
     }
   };
 
   const getRiskIcon = (level: string) => {
     switch (level) {
-      case 'THẤP': return <CheckCircle className="w-8 h-8 text-green-600" />;
-      case 'TRUNG BÌNH': return <Info className="w-8 h-8 text-yellow-600" />;
-      case 'CAO': return <AlertTriangle className="w-8 h-8 text-orange-600" />;
-      case 'RẤT CAO': return <ShieldAlert className="w-8 h-8 text-red-600" />;
-      default: return <ShieldQuestion className="w-8 h-8 text-gray-600" />;
+      case 'THẤP': return <CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" />;
+      case 'TRUNG BÌNH': return <Info className="w-8 h-8 text-yellow-600 dark:text-yellow-400" />;
+      case 'CAO': return <AlertTriangle className="w-8 h-8 text-orange-600 dark:text-orange-400" />;
+      case 'RẤT CAO': return <ShieldAlert className="w-8 h-8 text-red-600 dark:text-red-400" />;
+      default: return <ShieldQuestion className="w-8 h-8 text-text-sec" />;
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-6 rounded-xl border border-border shadow-sm">
+      <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
         <h3 className="text-h4 font-bold text-text-primary mb-2 flex items-center gap-2">
           <ShieldAlert className="w-5 h-5 text-brand-500" />
           Phân tích tin nhắn lừa đảo (AI)
@@ -72,7 +72,7 @@ export function ScamDetectorTab() {
         </p>
 
         <textarea
-          className="w-full h-32 p-3 border border-border rounded-lg focus:ring-2 focus:ring-brand-500 outline-none resize-none mb-4"
+          className="w-full h-32 p-3 bg-surface-alt text-text-primary border border-border rounded-lg focus:ring-2 focus:ring-brand-500 outline-none resize-none mb-4"
           placeholder="Nhập nội dung tin nhắn SMS, Zalo, Email, URL..."
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -90,7 +90,7 @@ export function ScamDetectorTab() {
       </div>
 
       {result && (
-        <div className="bg-white p-6 rounded-xl border border-border shadow-sm animate-fade-in">
+        <div className="bg-surface p-6 rounded-xl border border-border shadow-sm animate-fade-in">
           <h4 className="font-bold text-text-primary mb-4 border-b border-border pb-2">Kết quả phân tích</h4>
           
           <div className="flex flex-col md:flex-row gap-6">
@@ -106,11 +106,11 @@ export function ScamDetectorTab() {
             <div className="flex-1 space-y-4">
               <div>
                 <h5 className="text-sm font-bold text-text-primary mb-1">Loại lừa đảo phát hiện:</h5>
-                <p className="text-text-sec text-sm bg-surface p-2 rounded">{result.scamType || 'Không rõ'}</p>
+                <p className="text-text-sec text-sm bg-surface-alt p-2 rounded">{result.scamType || 'Không rõ'}</p>
               </div>
 
               <div>
-                <h5 className="text-sm font-bold text-red-600 mb-1 flex items-center gap-1">
+                <h5 className="text-sm font-bold text-red-600 dark:text-red-400 mb-1 flex items-center gap-1">
                   <AlertTriangle className="w-4 h-4" /> Dấu hiệu nghi vấn:
                 </h5>
                 <ul className="list-disc pl-5 text-sm text-text-sec space-y-1">
@@ -125,10 +125,10 @@ export function ScamDetectorTab() {
               </div>
 
               <div>
-                <h5 className="text-sm font-bold text-green-600 mb-1 flex items-center gap-1">
+                <h5 className="text-sm font-bold text-green-600 dark:text-green-400 mb-1 flex items-center gap-1">
                   <CheckCircle className="w-4 h-4" /> Gợi ý hành động:
                 </h5>
-                <p className="text-text-sec text-sm bg-green-50 p-3 rounded-lg border border-green-100">
+                <p className="text-text-sec text-sm bg-green-50 dark:bg-green-950/30 p-3 rounded-lg border border-green-100 dark:border-green-900">
                   {result.recommendation}
                 </p>
               </div>

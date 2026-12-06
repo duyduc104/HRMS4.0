@@ -24,9 +24,10 @@ interface EmployeeItem {
 }
 
 const AVAILABLE_ROLES = [
-  { key: 'admin', label: 'Quản trị viên (Admin)' },
+  { key: 'admin', label: 'Quản trị viên (Admin / BGĐ)' },
   { key: 'hr_manager', label: 'Quản lý nhân sự (HR Manager)' },
   { key: 'department_manager', label: 'Trưởng phòng (Department Manager)' },
+  { key: 'team_lead', label: 'Trưởng nhóm (Team Lead)' },
   { key: 'accountant', label: 'Kế toán (Accountant)' },
   { key: 'employee', label: 'Nhân viên (Employee)' }
 ];
@@ -141,6 +142,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({ isOpen
         onClose();
         setFile(null);
         setTitle('');
+        setCategoryId('');
         setVisibility('PUBLIC');
         setSelectedDepartments([]);
         setSelectedRoles([]);
@@ -148,7 +150,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({ isOpen
         setEmployeeSearch('');
       },
       onError: (err: any) => {
-        toast.error('Tải lên thất bại', err.message);
+        toast.error('Tải lên thất bại', err.response?.data?.message || err.message);
       }
     });
   };
