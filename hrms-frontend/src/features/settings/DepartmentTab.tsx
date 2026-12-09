@@ -90,20 +90,27 @@ export function DepartmentTab() {
   ];
 
   return (
-    <Card className="animate-fade-in">
-      <CardHeader className="flex flex-row justify-between items-center">
-        <CardTitle className="flex items-center gap-2">
-          <Building2 className="w-5 h-5 text-brand-500" /> Quản lý Phòng ban
-        </CardTitle>
+    <Card className="animate-fade-in rounded-2xl overflow-hidden border-border shadow-sm">
+      <CardHeader className="flex flex-row justify-between items-center bg-surface-alt/35 border-b border-border/80">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center shrink-0">
+            <Building2 className="w-4 h-4" />
+          </div>
+          <div>
+            <CardTitle className="text-sm font-bold">Quản lý Phòng ban</CardTitle>
+            <p className="text-xs text-text-muted mt-0.5">{departments.length} phòng ban đang hoạt động</p>
+          </div>
+        </div>
         <Button
           size="sm"
+          className="h-9 rounded-xl text-xs font-semibold"
           onClick={() => {
             setEditItem(null);
             setFormData({ name: '', description: '' });
             setShowModal(true);
           }}
         >
-          <Plus className="w-4 h-4 mr-2" /> Thêm phòng ban
+          <Plus className="w-3.5 h-3.5 mr-1.5" /> Thêm phòng ban
         </Button>
       </CardHeader>
       <CardBody className="p-0">

@@ -44,6 +44,12 @@ const Payroll = sequelize.define('Payroll', {
     defaultValue: 0,
     comment: 'Số tiền OT = giờ OT × hourlyRate × 1.5',
   },
+  grossSalary: {
+    type: DataTypes.DECIMAL(18, 2),
+    allowNull: true,
+    defaultValue: null,
+    comment: 'Tổng thu nhập thực tế trước khấu trừ (lương theo công thực tế + phụ cấp + OT)',
+  },
   deductions: {
     type: DataTypes.DECIMAL(18, 2),
     defaultValue: 0,

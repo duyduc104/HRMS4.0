@@ -1,7 +1,22 @@
+const crypto = require('crypto');
 const { Op } = require('sequelize');
 const { AdvanceRequest, Employee, Payroll } = require('../models');
 
 const DEMO_FALLBACK_TOKEN = 'SEPAY_SANDBOX_DEMO_TOKEN';
+
+function isSandboxMode() {
+  return String(process.env.SEPAY_SANDBOX_MODE || '').trim().toLowerCase() === 'true';
+}
+
+function safeCompareToken(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided || !expected) {
+    return false;
+  }
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 function formatVnd(amount) {
   return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Number(amount || 0));
@@ -31,17 +46,35 @@ class SepayController {
   static async handleWebhook(req, res) {
     try {
       const authHeader = req.headers.authorization;
-      const expectedEnvToken = process.env.SEPAY_WEBHOOK_TOKEN;
-      const isSimulation = req.body?.isSimulation === true;
-      const simulateAuthCheck = req.body?.simulateAuthCheck === true;
+      const expectedEnvToken = (process.env.SEPAY_WEBHOOK_TOKEN || '').trim();
+      const sandboxEnabled = isSandboxMode();
 
-      // Kiểm tra xác thực Token nếu là webhook thật từ SePay hoặc khi người dùng bật chế độ test bảo mật Token
-      if (simulateAuthCheck || (expectedEnvToken && !isSimulation)) {
-        const activeSecret = expectedEnvToken || DEMO_FALLBACK_TOKEN;
-        const providedToken =
-          authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      // Chỉ cho phép bypass xác thực bằng isSimulation khi server đang bật SEPAY_SANDBOX_MODE=true
+      const isSimulation = sandboxEnabled && req.body?.isSimulation === true;
+      const simulateAuthCheck = sandboxEnabled && req.body?.simulateAuthCheck === true;
 
-        if (!providedToken || providedToken !== activeSecret) {
+      // Ở chế độ Production (SEPAY_SANDBOX_MODE !== 'true'), BẮT BUỘC phải cấu hình SEPAY_WEBHOOK_TOKEN và xác thực mọi request
+      if (!sandboxEnabled && !expectedEnvToken) {
+        console.error('[SePay Webhook] Thiếu SEPAY_WEBHOOK_TOKEN trong chế độ Production!');
+        return res.status(500).json({
+          success: false,
+          code: 'SERVER_MISCONFIGURED',
+          message: 'Server chưa cấu hình SEPAY_WEBHOOK_TOKEN cho chế độ Production.',
+          processedItems: [],
+          skippedItems: []
+        });
+      }
+
+      // Kiểm tra xác thực Token (bắt buộc ở Production, hoặc khi bật simulateAuthCheck / không phải simulation ở Sandbox)
+      // Hỗ trợ cả định dạng "Apikey <token>" (SePay Webhook thật) và "Bearer <token>" (Sandbox/Postman)
+      if (!sandboxEnabled || simulateAuthCheck || (expectedEnvToken && !isSimulation)) {
+        const activeSecret = expectedEnvToken || (sandboxEnabled ? DEMO_FALLBACK_TOKEN : '');
+        const authMatch = typeof authHeader === 'string'
+          ? authHeader.match(/^(?:Apikey|Bearer)\s+(.+)$/i)
+          : null;
+        const providedToken = authMatch ? authMatch[1].trim() : '';
+
+        if (!safeCompareToken(providedToken, activeSecret)) {
           return res.status(401).json({
             success: false,
             code: 'INVALID_TOKEN',
@@ -279,10 +312,30 @@ class SepayController {
     }
   }
 
+  // Middleware khóa các API Sandbox khi chạy Production (SEPAY_SANDBOX_MODE !== 'true')
+  static requireSandboxMode(req, res, next) {
+    if (!isSandboxMode()) {
+      return res.status(403).json({
+        success: false,
+        code: 'SANDBOX_DISABLED',
+        message: 'Chế độ SePay Sandbox đang tắt (Production Mode). Không thể thực hiện thao tác giả lập.'
+      });
+    }
+    return next();
+  }
+
+  // Cho Frontend biết server đang ở chế độ Sandbox hay Production (không lộ token)
+  static getMode(req, res) {
+    res.json({
+      sandboxMode: isSandboxMode()
+    });
+  }
+
   // Lay thong tin cau hinh Sandbox hien tai cho giao dien Simulator
   static async getSandboxConfig(req, res) {
-    const hasEnvToken = Boolean(process.env.SEPAY_WEBHOOK_TOKEN);
+    const hasEnvToken = Boolean((process.env.SEPAY_WEBHOOK_TOKEN || '').trim());
     res.json({
+      sandboxMode: isSandboxMode(),
       hasEnvToken,
       tokenDescription: hasEnvToken
         ? 'Server đang cấu hình biến SEPAY_WEBHOOK_TOKEN trong .env'

@@ -10,7 +10,7 @@ const CryptoService = require('../../services/cryptoService');
 
 const TokenService = require('./tokenService');
 const AuthNotificationFacade = require('./authNotificationFacade');
-const { PasswordLoginStrategy, FaceIDLoginStrategy } = require('./authStrategy');
+const { defaultAuthContext } = require('./authStrategy');
 const { defaultOtpContext } = require('./otpStrategy');
 
 class AuthService {
@@ -216,18 +216,26 @@ class AuthService {
   }
 
   /**
-   * 3. Đăng nhập truyền thống
+   * 3. Đăng nhập truyền thống (ủy thác qua AuthLoginContext - Strategy 'password')
    */
   static async login(username, password, extensionActive, io) {
-    const { user, requiresExt } = await PasswordLoginStrategy.authenticate(username, password, extensionActive);
+    const { user, requiresExt } = await defaultAuthContext.authenticate('password', {
+      identifier: username,
+      password,
+      extensionActive,
+    });
     return this._handleLoginSuccess(user, requiresExt, io, false);
   }
 
   /**
-   * 4. Đăng nhập bằng Khuôn mặt
+   * 4. Đăng nhập bằng Khuôn mặt (ủy thác qua AuthLoginContext - Strategy 'faceid')
    */
   static async loginFace(username, faceVector, image, extensionActive, io) {
-    const { user, requiresExt } = await FaceIDLoginStrategy.authenticate(username, faceVector, extensionActive);
+    const { user, requiresExt } = await defaultAuthContext.authenticate('faceid', {
+      identifier: username,
+      faceVector,
+      extensionActive,
+    });
     return this._handleLoginSuccess(user, requiresExt, io, true, image);
   }
 

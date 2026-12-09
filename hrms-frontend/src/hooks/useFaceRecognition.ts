@@ -3,84 +3,185 @@ import * as faceapi from 'face-api.js';
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 
 // Custom Hook nhan dien khuon mat AI va chong gia mao 3D Active Liveness tren trinh duyet
-// Giai thich code khong thuan:
-// - Su dung song song 2 bo mo hinh AI chay bang WebAssembly (WASM) va WebGL GPU truc tiep tren Client:
-//   1. face-api.js (SSD MobileNetV1 + ResNet-34): Trich xuat vector dac trung khuon mat 128 chieu (Face Descriptor).
-//   2. Google MediaPipe FaceLandmarker: Phat hien 478 diem moc 3D tren mat va Face Blendshapes de kiem tra bieu cam.
-// - Chup anh khuon mat qua HTML5 Canvas xuat base64 kem vector de gui len Backend xac thuc.
-// - Tich hop WebRTC MediaStream de bat/tat Webcam theo chu ky song React.
+// Toi uu hoa:
+// 1. Singleton Cache toan cuc (module-level): Chi nap model 1 lan duy nhat trong suot phien trinh duyet,
+//    tranh tai lai ~27MB va chong ro ri RAM WebGL/WASM khi chuyen trang.
+// 2. Tai song song face-api.js va MediaPipe FaceLandmarker + luu cuc bo /models/face_landmarker.task.
+// 3. Warm-up WebGL shader ngay sau khi load model de lan detect dau tien khong bi khang (cold start).
+// 4. Gioi han do phan giai camera ve 640x480 va nen anh snapshot 0.72 de xu ly nhanh gap 3-4 lan.
 
 export type LivenessChallenge = 'turn_left' | 'turn_right' | 'look_up' | 'smile';
 
+const MODEL_URL = '/models';
+const LOCAL_LANDMARKER_URL = '/models/face_landmarker.task';
+const REMOTE_LANDMARKER_URL =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+// Singleton state chia se giua moi component trong cung phien trinh duyet (khong ton RAM server)
+let isModelsLoadedGlobal = false;
+let cachedFaceLandmarker: FaceLandmarker | null = null;
+let modelsLoadPromise: Promise<void> | null = null;
+
+async function createLandmarkerWithFallback(
+  filesetResolver: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>
+): Promise<FaceLandmarker> {
+  const attempts: Array<{ path: string; delegate: 'GPU' | 'CPU' }> = [
+    { path: LOCAL_LANDMARKER_URL, delegate: 'GPU' },
+    { path: LOCAL_LANDMARKER_URL, delegate: 'CPU' },
+    { path: REMOTE_LANDMARKER_URL, delegate: 'GPU' },
+    { path: REMOTE_LANDMARKER_URL, delegate: 'CPU' },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      return await FaceLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: {
+          modelAssetPath: attempt.path,
+          delegate: attempt.delegate,
+        },
+        outputFaceBlendshapes: true,
+        runningMode: 'VIDEO',
+        numFaces: 1,
+      });
+    } catch (err) {
+      lastError = err;
+      console.warn(
+        `[FaceRecognition] Fallback MediaPipe (${attempt.path}, ${attempt.delegate}) failed, trying next...`
+      );
+    }
+  }
+  throw lastError;
+}
+
+async function warmupFaceApiWebGL() {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    await faceapi.detectSingleFace(
+      canvas,
+      new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 })
+    );
+  } catch {
+    // Bo qua loi warm-up neu co
+  }
+}
+
+function ensureFaceModelsLoaded(): Promise<void> {
+  if (isModelsLoadedGlobal && cachedFaceLandmarker) {
+    return Promise.resolve();
+  }
+  if (modelsLoadPromise) {
+    return modelsLoadPromise;
+  }
+
+  modelsLoadPromise = (async () => {
+    const t0 = performance.now();
+
+    // Chay song song ca 2 bo model (face-api.js + MediaPipe) thay vi tuan tu
+    const faceApiTask = Promise.all([
+      faceapi.nets.ssdMobilenetv1.isLoaded
+        ? Promise.resolve()
+        : faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68Net.isLoaded
+        ? Promise.resolve()
+        : faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+      faceapi.nets.faceRecognitionNet.isLoaded
+        ? Promise.resolve()
+        : faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+    ]).then(() => warmupFaceApiWebGL());
+
+    const mediaPipeTask = (async () => {
+      if (cachedFaceLandmarker) return;
+      const filesetResolver = await FilesetResolver.forVisionTasks('/wasm');
+      cachedFaceLandmarker = await createLandmarkerWithFallback(filesetResolver);
+    })();
+
+    await Promise.all([faceApiTask, mediaPipeTask]);
+
+    isModelsLoadedGlobal = true;
+    const elapsed = Math.round(performance.now() - t0);
+    console.log(
+      `[FaceRecognition] ✅ All face models loaded & warmed up in ${elapsed}ms (cached globally).`
+    );
+  })().catch((err) => {
+    modelsLoadPromise = null; // Cho phep thu lai neu load that bai
+    console.error('[FaceRecognition] Error loading face models:', err);
+    throw err;
+  });
+
+  return modelsLoadPromise;
+}
+
 export const useFaceRecognition = () => {
-  const [isModelsLoaded, setIsModelsLoaded] = useState(false);
+  const [isModelsLoaded, setIsModelsLoaded] = useState(isModelsLoadedGlobal);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const faceLandmarkerRef = useRef<FaceLandmarker | null>(null);
 
-  // Ham useEffect nay dung de tai truoc cac mo hinh trong so AI (Face-API va MediaPipe) tu thu muc public/models va /wasm
   useEffect(() => {
-    let isMounted = true;
-    const loadModels = async () => {
-      const MODEL_URL = '/models';
-      try {
-        // 1. Load face-api.js models (dung cho trich xuat 128-d vector de nhan dien)
-        await Promise.all([
-          faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
-          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-          faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
-        ]);
+    if (isModelsLoadedGlobal && cachedFaceLandmarker) {
+      setIsModelsLoaded(true);
+      return;
+    }
 
-        // 2. Load MediaPipe FaceLandmarker (dung cho 3D Active Liveness chong gia mao)
-        const filesetResolver = await FilesetResolver.forVisionTasks(
-          '/wasm'
-        );
-        const faceLandmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
-          baseOptions: {
-            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-            delegate: 'GPU'
-          },
-          outputFaceBlendshapes: true,
-          runningMode: 'VIDEO',
-          numFaces: 1
-        });
-        
-        if (isMounted) {
-          faceLandmarkerRef.current = faceLandmarker;
-          setIsModelsLoaded(true);
-          console.log('[FaceRecognition] ✅ All face models (Face-API & MediaPipe) loaded successfully.');
-        }
-      } catch (e) {
-        console.error("Error loading face models.", e);
-      }
+    let isMounted = true;
+    ensureFaceModelsLoaded()
+      .then(() => {
+        if (isMounted) setIsModelsLoaded(true);
+      })
+      .catch(() => {
+        // Error already logged
+      });
+
+    return () => {
+      isMounted = false;
     };
-    loadModels();
-    return () => { isMounted = false; };
   }, []);
 
-  // Ham nay dung de khoi dong Camera qua giao thuc WebRTC getUserMedia va gan vao the video
+  // Khoi dong Camera voi do phan giai toi uu 640x480 de AI xu ly nhanh va nhe
   const startVideo = useCallback(() => {
     setIsVideoReady(false);
-    navigator.mediaDevices.getUserMedia({ video: true })
+
+    // Giai phong stream cu neu dang mo
+    if (videoRef.current && videoRef.current.srcObject) {
+      const prevStream = videoRef.current.srcObject as MediaStream;
+      prevStream.getTracks().forEach((track) => track.stop());
+      videoRef.current.srcObject = null;
+    }
+
+    navigator.mediaDevices
+      .getUserMedia({
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          facingMode: 'user',
+        },
+        audio: false,
+      })
       .then((stream) => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-
           videoRef.current.onplaying = () => {
-            console.log('[FaceRecognition] ✅ Video stream is playing and ready.');
             setIsVideoReady(true);
           };
+        } else {
+          stream.getTracks().forEach((track) => track.stop());
         }
       })
-      .catch((err) => console.error("Không thể mở Camera:", err));
+      .catch((err) => console.error('Không thể mở Camera:', err));
   }, []);
 
-  // Ham nay dung de dung Camera va giai phong cac luong MediaStream track tranh ton pin va RAM
+  // Dung Camera va giai phong MediaStream track
   const stopVideo = useCallback(() => {
     if (videoRef.current && videoRef.current.srcObject) {
       const stream = videoRef.current.srcObject as MediaStream;
-      const tracks = stream.getTracks();
-      tracks.forEach(track => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
       videoRef.current.srcObject = null;
     }
     setIsVideoReady(false);
@@ -92,22 +193,23 @@ export const useFaceRecognition = () => {
     };
   }, [stopVideo]);
 
-  // Ham nay dung de cho doi luong video stream san sang du lieu khung hinh (readyState >= 2)
   const waitForVideoReady = async (timeoutMs = 5000): Promise<boolean> => {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       if (videoRef.current && videoRef.current.readyState >= 2) {
         return true;
       }
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 80));
     }
     console.warn('[FaceRecognition] ⚠️ Video stream not ready after timeout.');
     return false;
   };
 
-  // Ham nay dung de quet khuon mat, kiem tra do phu hop vi tri/khoang cach va trich xuat vector 128 chieu kem anh snapshot base64
-  const extractFaceVector = async (retries = 5): Promise<{ vector: number[], image: string } | null> => {
-    if (!videoRef.current || !isModelsLoaded) {
+  // Trich xuat vector 128 chieu + anh snapshot nen nhe
+  const extractFaceVector = async (
+    retries = 5
+  ): Promise<{ vector: number[]; image: string } | null> => {
+    if (!videoRef.current || !isModelsLoadedGlobal) {
       console.warn('[FaceRecognition] ⚠️ Video ref or models not available.');
       return null;
     }
@@ -118,82 +220,89 @@ export const useFaceRecognition = () => {
       return null;
     }
 
-    console.log(`[FaceRecognition] 🔍 Starting face detection (max ${retries} retries)...`);
+    const detectOptions = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.5 });
 
     for (let i = 0; i < retries; i++) {
       try {
         const detection = await faceapi
-          .detectSingleFace(videoRef.current)
+          .detectSingleFace(videoRef.current, detectOptions)
           .withFaceLandmarks()
           .withFaceDescriptor();
 
-        if (detection) {
+        if (detection && videoRef.current) {
           const { x, y, width, height } = detection.detection.box;
           const videoWidth = videoRef.current.videoWidth;
           const videoHeight = videoRef.current.videoHeight;
-          
-          // Kiểm tra xem khuôn mặt có nằm hoàn toàn trong khung hình không
-          const isInsideFrame = x >= 0 && y >= 0 && (x + width) <= videoWidth && (y + height) <= videoHeight;
-          
-          // Kiểm tra xem khuôn mặt có đủ lớn không (tránh việc đứng quá xa)
-          // Yêu cầu khuôn mặt chiếm ít nhất 15% chiều rộng hoặc chiều cao khung hình
-          const isLargeEnough = (width / videoWidth) > 0.15 || (height / videoHeight) > 0.15;
+
+          const isInsideFrame =
+            x >= 0 && y >= 0 && x + width <= videoWidth && y + height <= videoHeight;
+          const isLargeEnough =
+            width / videoWidth > 0.15 || height / videoHeight > 0.15;
 
           if (!isInsideFrame || !isLargeEnough) {
-            console.warn(`[FaceRecognition] ⚠️ Khuôn mặt chưa ngay ngắn (Trong khung: ${isInsideFrame}, Đủ lớn: ${isLargeEnough})`);
-            continue; // Bỏ qua lần detect này, thử lại
+            console.warn(
+              `[FaceRecognition] ⚠️ Khuôn mặt chưa ngay ngắn (Trong khung: ${isInsideFrame}, Đủ lớn: ${isLargeEnough})`
+            );
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            continue;
           }
 
-          console.log(`[FaceRecognition] ✅ Face detected on attempt ${i + 1}!`);
-
+          // Gioi han kich thuoc snapshot toi da 640px & chat luong 0.72 de gui API nhanh
+          const maxWidth = 640;
+          const scale = videoWidth > maxWidth ? maxWidth / videoWidth : 1;
           const canvas = document.createElement('canvas');
-          canvas.width = videoRef.current.videoWidth;
-          canvas.height = videoRef.current.videoHeight;
+          canvas.width = Math.round(videoWidth * scale);
+          canvas.height = Math.round(videoHeight * scale);
           const ctx = canvas.getContext('2d');
           if (ctx) {
             ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
           }
-          const imageBase64 = canvas.toDataURL('image/jpeg', 0.8);
+          const imageBase64 = canvas.toDataURL('image/jpeg', 0.72);
 
           return {
             vector: Array.from(detection.descriptor),
-            image: imageBase64
+            image: imageBase64,
           };
         }
       } catch (err) {
         console.error(`[FaceRecognition] ❌ Error on attempt ${i + 1}:`, err);
       }
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
     return null;
   };
 
-  // Ham nay dung de kiem tra do song khuon mat chong gia mao (Active Liveness) bang cach yeu cau nguoi dung vuot qua thu thach quay trai, quay phai, nhin len hoac cuoi
-  // Giai thich code khong thuan:
-  // - Su dung MediaPipe FaceLandmarker tinh toan toa do khong gian 3D cua cac diem moc (landmarks: mui, ma, moi, tran, cam).
-  // - Do su thay doi ty le khoang cach Euclid giua dau mui va 2 ben ma de phat hien quay dau trai/phai.
-  // - Doc truc tiep Face Blendshapes (mouthSmileLeft, mouthSmileRight > 0.5) de xac nhan hanh dong mim cuoi.
-  // - Vong lap kiem tra duoc toi uu hoa bang requestAnimationFrame (~60 fps) kem co che time-out.
-  const verifyLivenessDynamic = async (challenge: LivenessChallenge, timeoutMs = 10000): Promise<boolean> => {
-    if (!videoRef.current || !isModelsLoaded || !faceLandmarkerRef.current) {
+  // Active Liveness 3D voi MediaPipe FaceLandmarker (su dung cached singleton)
+  const verifyLivenessDynamic = async (
+    challenge: LivenessChallenge,
+    timeoutMs = 10000
+  ): Promise<boolean> => {
+    if (!videoRef.current || !isModelsLoadedGlobal || !cachedFaceLandmarker) {
       console.warn('[FaceRecognition] ⚠️ Video ref or models not available for liveness.');
       return false;
     }
 
-    console.log(`[FaceRecognition] 🏃 Bắt đầu thử thách động: ${challenge}...`);
+    const landmarker = cachedFaceLandmarker;
     const start = Date.now();
     let lastVideoTime = -1;
 
     return new Promise((resolve) => {
       let isResolved = false;
+      let rafId = 0;
 
-      const checkChallenge = async () => {
+      const finish = (passed: boolean) => {
+        if (isResolved) return;
+        isResolved = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        resolve(passed);
+      };
+
+      const checkChallenge = () => {
         if (isResolved) return;
 
         if (Date.now() - start > timeoutMs) {
           console.warn(`[FaceRecognition] ❌ Hết thời gian thử thách ${challenge}.`);
-          isResolved = true;
-          resolve(false);
+          finish(false);
           return;
         }
 
@@ -202,11 +311,10 @@ export const useFaceRecognition = () => {
             const videoTime = videoRef.current.currentTime;
             if (videoTime !== lastVideoTime) {
               lastVideoTime = videoTime;
-              const result = faceLandmarkerRef.current!.detectForVideo(videoRef.current, performance.now());
-              
+              const result = landmarker.detectForVideo(videoRef.current, performance.now());
+
               if (result.faceLandmarks && result.faceLandmarks.length > 0) {
                 const landmarks = result.faceLandmarks[0];
-                // Lấy các điểm mốc 3D quan trọng
                 const noseTip = landmarks[1];
                 const leftCheek = landmarks[234];
                 const rightCheek = landmarks[454];
@@ -219,39 +327,46 @@ export const useFaceRecognition = () => {
 
                 switch (challenge) {
                   case 'turn_left':
-                    // Quay trái (theo hướng camera là sang phải màn hình)
-                    // Khoảng cách từ mũi đến má phải < khoảng cách từ mũi đến má trái nhiều lần
-                    if (Math.abs(noseTip.x - rightCheek.x) < Math.abs(noseTip.x - leftCheek.x) * 0.65) {
+                    if (
+                      Math.abs(noseTip.x - rightCheek.x) <
+                      Math.abs(noseTip.x - leftCheek.x) * 0.65
+                    ) {
                       passed = true;
                     }
                     break;
                   case 'turn_right':
-                    // Quay phải 
-                    if (Math.abs(noseTip.x - leftCheek.x) < Math.abs(noseTip.x - rightCheek.x) * 0.65) {
+                    if (
+                      Math.abs(noseTip.x - leftCheek.x) <
+                      Math.abs(noseTip.x - rightCheek.x) * 0.65
+                    ) {
                       passed = true;
                     }
                     break;
                   case 'look_up':
-                    // Nhìn lên (bình thường mũi gần cằm hơn đỉnh trán rất nhiều, N_to_Top ~ 2 * N_to_Bottom)
-                    // Khi nhìn lên, khoảng cách này xích lại gần nhau, nên tỷ lệ < 1.3 là đủ để xác nhận nhìn lên
-                    if (Math.abs(noseTip.y - top.y) < Math.abs(noseTip.y - bottom.y) * 1.3) {
+                    if (
+                      Math.abs(noseTip.y - top.y) <
+                      Math.abs(noseTip.y - bottom.y) * 1.3
+                    ) {
                       passed = true;
                     }
                     break;
                   case 'smile':
-                    // Mỉm cười (Khoảng cách khóe môi rộng ra so với bình thường)
-                    // Blendshapes của MediaPipe cung cấp sẵn chỉ số smile
                     if (result.faceBlendshapes && result.faceBlendshapes.length > 0) {
-                      const smileLeft = result.faceBlendshapes[0].categories.find(c => c.categoryName === 'mouthSmileLeft')?.score || 0;
-                      const smileRight = result.faceBlendshapes[0].categories.find(c => c.categoryName === 'mouthSmileRight')?.score || 0;
+                      const smileLeft =
+                        result.faceBlendshapes[0].categories.find(
+                          (c) => c.categoryName === 'mouthSmileLeft'
+                        )?.score || 0;
+                      const smileRight =
+                        result.faceBlendshapes[0].categories.find(
+                          (c) => c.categoryName === 'mouthSmileRight'
+                        )?.score || 0;
                       if (smileLeft > 0.5 && smileRight > 0.5) {
                         passed = true;
                       }
                     } else {
-                      // Fallback tính tay
                       const mouthWidth = Math.abs(leftLip.x - rightLip.x);
                       const faceWidth = Math.abs(leftCheek.x - rightCheek.x);
-                      if (mouthWidth / faceWidth > 0.45) { // Tỉ lệ môi/mặt mở rộng
+                      if (mouthWidth / faceWidth > 0.45) {
                         passed = true;
                       }
                     }
@@ -259,9 +374,7 @@ export const useFaceRecognition = () => {
                 }
 
                 if (passed) {
-                  console.log(`[FaceRecognition] ✅ Vượt qua thử thách: ${challenge}!`);
-                  isResolved = true;
-                  resolve(true);
+                  finish(true);
                   return;
                 }
               }
@@ -272,7 +385,7 @@ export const useFaceRecognition = () => {
         }
 
         if (!isResolved) {
-          requestAnimationFrame(checkChallenge); // Tối ưu vòng lặp ~60fps
+          rafId = requestAnimationFrame(checkChallenge);
         }
       };
 
@@ -280,85 +393,13 @@ export const useFaceRecognition = () => {
     });
   };
 
-  /* ==========================================
-     BACKUP: Phương án CŨ (Kiểm tra chớp mắt bằng face-api.js)
-     ==========================================
-  const verifyLivenessBlink = async (requiredBlinks = 1, timeoutMs = 15000): Promise<boolean> => {
-    if (!videoRef.current || !isModelsLoaded) {
-      console.warn('[FaceRecognition] ⚠️ Video ref or models not available for liveness.');
-      return false;
-    }
-
-    console.log(`[FaceRecognition] 👀 Bắt đầu thử thách chớp mắt (${requiredBlinks} lần)...`);
-
-    let blinkCount = 0;
-    let isEyesClosed = false;
-    let closeStartTime = 0;
-    let missedFrames = 0;
-    const start = Date.now();
-
-    const CLOSE_THRESHOLD = 0.25;  
-    const OPEN_THRESHOLD  = 0.28;  
-
-    const dist2D = (p1: faceapi.Point, p2: faceapi.Point) => Math.sqrt((p1.x - p2.x) ** 2 + (p1.y - p2.y) ** 2);
-
-    const calculateEAR = (eye: faceapi.Point[]) => {
-      const v1 = dist2D(eye[1], eye[5]);
-      const v2 = dist2D(eye[2], eye[4]);
-      const h  = dist2D(eye[0], eye[3]);
-      return h > 0 ? (v1 + v2) / (2.0 * h) : 0.3;
-    };
-
-    return new Promise((resolve) => {
-      let isResolved = false;
-
-      const checkBlink = async () => {
-        if (isResolved) return;
-        if (Date.now() - start > timeoutMs) {
-          isResolved = true;
-          resolve(false);
-          return;
-        }
-
-        if (videoRef.current && videoRef.current.readyState >= 2) {
-          try {
-            const detection = await faceapi.detectSingleFace(videoRef.current).withFaceLandmarks();
-            if (detection) {
-              missedFrames = 0;
-              const landmarks = detection.landmarks;
-              const leftEAR  = calculateEAR(landmarks.getLeftEye());
-              const rightEAR = calculateEAR(landmarks.getRightEye());
-              const avgEAR   = (leftEAR + rightEAR) / 2.0;
-
-              if (!isEyesClosed && avgEAR <= CLOSE_THRESHOLD) {
-                isEyesClosed = true;
-                closeStartTime = Date.now();
-              } else if (isEyesClosed && avgEAR >= OPEN_THRESHOLD) {
-                const duration = Date.now() - closeStartTime;
-                isEyesClosed = false;
-                if (duration >= 50 && duration <= 2000) {
-                  blinkCount++;
-                  if (blinkCount >= requiredBlinks) {
-                    isResolved = true;
-                    resolve(true);
-                    return;
-                  }
-                }
-              }
-            } else {
-              missedFrames++;
-              if (missedFrames > 8) isEyesClosed = false;
-            }
-          } catch (err) {
-            console.error(err);
-          }
-        }
-        if (!isResolved) setTimeout(() => requestAnimationFrame(checkBlink), 16);
-      };
-      checkBlink();
-    });
+  return {
+    isModelsLoaded,
+    isVideoReady,
+    videoRef,
+    startVideo,
+    stopVideo,
+    extractFaceVector,
+    verifyLivenessDynamic,
   };
-  */
-
-  return { isModelsLoaded, isVideoReady, videoRef, startVideo, stopVideo, extractFaceVector, verifyLivenessDynamic };
 };

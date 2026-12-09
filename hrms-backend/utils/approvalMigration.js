@@ -111,10 +111,11 @@ async function runApprovalMigration() {
         }
       }
 
-      // 6. Add SePay payment tracking columns to Payrolls
+      // 6. Add SePay payment tracking & grossSalary columns to Payrolls (và đảm bảo kiểu DATETIMEOFFSET tương thích Sequelize MSSQL)
       const payrollColumns = [
         { name: 'paymentDate', type: 'DATETIMEOFFSET NULL' },
         { name: 'transactionRef', type: 'NVARCHAR(100) NULL' },
+        { name: 'grossSalary', type: 'DECIMAL(18, 2) NULL' },
       ];
 
       for (const col of payrollColumns) {
@@ -127,6 +128,27 @@ async function runApprovalMigration() {
           `);
         } catch (colErr) {
           console.warn(`[ApprovalMigration] Payrolls.${col.name}:`, colErr.message);
+        }
+      }
+
+      // Chuyển cột paymentDate từ DATETIME/DATETIME2 sang DATETIMEOFFSET nếu đã tạo trước đó (tránh lỗi MSSQL 241 khi Sequelize ghi offset +00:00)
+      for (const tableName of ['Payrolls', 'AdvanceRequests']) {
+        try {
+          await sequelize.query(`
+            IF EXISTS (
+              SELECT 1
+              FROM sys.columns c
+              JOIN sys.types t ON c.user_type_id = t.user_type_id
+              WHERE c.object_id = OBJECT_ID('${tableName}')
+                AND c.name = 'paymentDate'
+                AND t.name IN ('datetime', 'datetime2', 'smalldatetime', 'date')
+            )
+            BEGIN
+              ALTER TABLE ${tableName} ALTER COLUMN paymentDate DATETIMEOFFSET NULL;
+            END
+          `);
+        } catch (alterErr) {
+          console.warn(`[ApprovalMigration] Alter ${tableName}.paymentDate:`, alterErr.message);
         }
       }
     } else {

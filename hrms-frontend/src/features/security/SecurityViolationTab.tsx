@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { Badge } from '../../components/ui/Badge/Badge';
 import { Button } from '../../components/ui/Button/Button';
-import { Check, X, ShieldAlert, Search, RefreshCw } from 'lucide-react';
+import { Check, X, ShieldAlert, Search, RefreshCw, Send } from 'lucide-react';
 import { toast } from '../../stores/useToastStore';
 import api from '../../services/api';
 
@@ -13,6 +13,7 @@ export function SecurityViolationTab() {
   const [violations, setViolations] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedViolation, setSelectedViolation] = useState<any>(null);
+  const [requestingId, setRequestingId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState<ViolationFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -51,6 +52,31 @@ export function SecurityViolationTab() {
       setSelectedViolation(null);
     } catch (err: any) {
       toast.error('Lỗi', err.response?.data?.message || 'Không thể thao tác');
+    }
+  };
+
+  const handleRequestExplanation = async (item: any) => {
+    const targetEmployeeId = item.employeeId || item.employee?.id;
+    if (!targetEmployeeId) {
+      toast.error('Lỗi', 'Không xác định được nhân viên để gửi yêu cầu');
+      return;
+    }
+    try {
+      setRequestingId(item.id);
+      await api.post('/web-filters/request-violation-explanation', {
+        employeeId: targetEmployeeId,
+        url: item.blockedUrls,
+        timestamp: item.date,
+      });
+      toast.success(
+        'Đã gửi yêu cầu giải trình',
+        `Đã gửi thông báo bắt buộc giải trình tới ${item.employee?.fullName || 'nhân viên'}.`
+      );
+      fetchViolations();
+    } catch (err: any) {
+      toast.error('Lỗi', err.response?.data?.message || 'Không thể gửi yêu cầu giải trình');
+    } finally {
+      setRequestingId(null);
     }
   };
 
@@ -130,14 +156,28 @@ export function SecurityViolationTab() {
       accessor: 'actions',
       label: 'Thao tác',
       render: (item) => (
-        <Button
-          variant="outline"
-          size="sm"
-          className="rounded-xl text-xs"
-          onClick={() => setSelectedViolation(item)}
-        >
-          Xem chi tiết
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {(item.status === 'Pending' || item.status === 'Rejected') && (
+            <Button
+              variant="primary"
+              size="sm"
+              className="rounded-xl text-xs"
+              isLoading={requestingId === item.id}
+              onClick={() => handleRequestExplanation(item)}
+            >
+              <Send className="w-3.5 h-3.5 mr-1.5" />
+              Yêu cầu giải trình
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="rounded-xl text-xs"
+            onClick={() => setSelectedViolation(item)}
+          >
+            Xem chi tiết
+          </Button>
+        </div>
       ),
     },
   ];
@@ -288,9 +328,20 @@ export function SecurityViolationTab() {
                 )}
 
                 {selectedViolation.status === 'Pending' && (
-                  <p className="text-amber-600 dark:text-amber-400 text-xs font-medium text-center italic py-3 bg-amber-500/10 rounded-xl border border-amber-500/20">
-                    Nhân viên chưa nộp giải trình cho vi phạm này.
-                  </p>
+                  <div className="space-y-3">
+                    <p className="text-amber-600 dark:text-amber-400 text-xs font-medium text-center italic py-3 bg-amber-500/10 rounded-xl border border-amber-500/20">
+                      Nhân viên chưa nộp giải trình cho vi phạm này.
+                    </p>
+                    <Button
+                      variant="primary"
+                      className="w-full rounded-xl"
+                      isLoading={requestingId === selectedViolation.id}
+                      onClick={() => handleRequestExplanation(selectedViolation)}
+                    >
+                      <Send className="w-4 h-4 mr-2" />
+                      Gửi yêu cầu giải trình tới nhân viên
+                    </Button>
+                  </div>
                 )}
 
                 {selectedViolation.status === 'Submitted' && (

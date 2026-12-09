@@ -606,6 +606,7 @@ exports.requestViolationExplanation = async (req, res) => {
         message: 'Quản trị viên đã yêu cầu bạn nộp bản giải trình về hành vi truy cập trang web bị cấm.',
         timestamp: new Date()
       });
+      io.to(String(employeeId)).emit('violation_required', { violation });
       io.to('admin_room').emit('new_violation_submitted', { violationId: violation.id });
     }
 

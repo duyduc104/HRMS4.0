@@ -173,16 +173,57 @@ export function Payroll() {
     );
   });
 
+  // Quy đổi thu nhập theo công thực tế khớp với công thức tính netSalary ở Backend
+  const getActualIncomeBreakdown = (p: any) => {
+    const baseSalary = Number(p?.baseSalary || 0);
+    const allowance = Number(p?.allowance || 0);
+    const overtimePay = Number(p?.overtimePay || 0);
+    const workedHours = Number(p?.workedHours || 0);
+    const deductions = Number(p?.deductions || 0);
+    const tax = Number(p?.tax || 0);
+    const advancePayment = Number(p?.advancePayment || 0);
+    const netSalary = Number(p?.netSalary || 0);
+    const totalDeductions = deductions + tax + advancePayment;
+
+    if (p?.grossSalary !== null && p?.grossSalary !== undefined) {
+      const actualGross = Math.round(Number(p.grossSalary));
+      const actualBasePay = Math.max(0, Math.round(actualGross - allowance - overtimePay));
+      return { actualBasePay, actualGross };
+    }
+
+    if (netSalary > 0) {
+      const actualGross = Math.round(netSalary + totalDeductions);
+      const actualBasePay = Math.max(0, Math.round(actualGross - allowance - overtimePay));
+      return { actualBasePay, actualGross };
+    }
+
+    // Khi netSalary = 0 (thu nhập thực tế <= tổng khấu trừ), ước tính lương công từ số giờ làm thực tế
+    const month = Number(p?.periodMonth || selectedPeriod.split('/')[0] || 1);
+    const year = Number(p?.periodYear || selectedPeriod.split('/')[1] || new Date().getFullYear());
+    const lastDay = new Date(year, month, 0).getDate();
+    let standardWorkingDays = 0;
+    for (let d = 1; d <= lastDay; d++) {
+      const dow = new Date(year, month - 1, d, 12, 0, 0).getDay();
+      if (dow !== 0 && dow !== 6) standardWorkingDays++;
+    }
+    const hourlyRate = baseSalary / ((standardWorkingDays || 22) * 8);
+    const estimatedOtHours = hourlyRate > 0 ? overtimePay / (hourlyRate * 1.5) : 0;
+    const regularHours = Math.max(0, workedHours - estimatedOtHours);
+    const actualBasePay = Math.max(0, Math.round(regularHours * hourlyRate));
+    const actualGross = Math.round(actualBasePay + allowance + overtimePay);
+    return { actualBasePay, actualGross };
+  };
+
   const calculateStats = () => {
     const source = filteredPayrolls;
-    const totalGross = source.reduce((sum, p) => sum + Number(p.baseSalary) + Number(p.allowance) + Number(p.overtimePay), 0);
+    const totalGross = source.reduce((sum, p) => sum + getActualIncomeBreakdown(p).actualGross, 0);
     const totalNet = source.reduce((sum, p) => sum + Number(p.netSalary), 0);
     const totalDeductions = source.reduce((sum, p) => sum + Number(p.deductions) + Number(p.tax) + Number(p.advancePayment || 0), 0);
     const paidCount = source.filter(p => p.status === 'Paid').length;
     return [
-      { label: 'Tổng lương Gross', value: formatCurrency(totalGross), trend: 'Thu nhập trước khấu trừ', up: true, icon: 'gross' as const },
+      { label: 'Tổng lương Gross', value: formatCurrency(totalGross), trend: 'Thu nhập thực tế trước khấu trừ', up: true, icon: 'gross' as const },
       { label: 'Tổng lương Net', value: formatCurrency(totalNet), trend: 'Thực nhận', up: true, icon: 'net' as const },
-      { label: 'Khấu trừ & Ứng lương', value: formatCurrency(totalDeductions), trend: 'Thuế, phạt & tạm ứng', up: false, icon: 'deduct' as const },
+      { label: 'Khấu trừ & Ứng lương', value: formatCurrency(totalDeductions), trend: 'BHXH, thuế, phạt & tạm ứng', up: false, icon: 'deduct' as const },
       { label: 'Số phiếu lương', value: `${source.length}`, trend: `${paidCount} đã thanh toán`, up: true, icon: 'count' as const },
     ];
   };
@@ -267,6 +308,11 @@ export function Payroll() {
     { accessor: 'hours', label: 'Số giờ làm', render: (item) => <span className="font-mono text-brand-600">{Number(item.workedHours || 0).toFixed(1)} h</span> },
     { accessor: 'allowance', label: 'Phụ cấp', render: (item) => <span className="font-mono">{formatCurrency(item.allowance)}</span> },
     { accessor: 'overtimePay', label: 'OT (VNĐ)', render: (item) => <span className="font-mono text-green-600">{formatCurrency(item.overtimePay)}</span> },
+    { accessor: 'grossSalary', label: 'Tổng thu nhập', render: (item) => (
+      <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+        {formatCurrency(getActualIncomeBreakdown(item).actualGross)}
+      </span>
+    )},
     { accessor: 'deductions', label: 'Khấu trừ', render: (item) => <span className="font-mono text-red-500">{formatCurrency(Number(item.deductions) + Number(item.tax))}</span> },
     { accessor: 'advancePayment', label: 'Ứng lương', render: (item) => (
       <div className="flex items-center gap-2 group">
@@ -910,39 +956,48 @@ export function Payroll() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-                   <div className="p-5 rounded-xl border border-border bg-surface shadow-sm">
-                     <h3 className="font-bold mb-4 text-text-primary border-b border-border pb-2">Chi tiết thu nhập</h3>
-                     <div className="space-y-3">
-                       <div className="flex justify-between items-center text-sm">
-                         <span className="text-text-sec">Lương cơ bản</span>
-                         <span className="font-mono font-medium">{formatCurrency(payrolls[0].baseSalary)}</span>
+                   {(() => {
+                     const { actualBasePay, actualGross } = getActualIncomeBreakdown(payrolls[0]);
+                     return (
+                       <div className="p-5 rounded-xl border border-border bg-surface shadow-sm">
+                         <h3 className="font-bold mb-4 text-text-primary border-b border-border pb-2">Chi tiết thu nhập</h3>
+                         <div className="space-y-3">
+                           <div className="flex justify-between items-center text-xs text-text-muted">
+                             <span>Lương cơ bản (định mức đủ công tháng)</span>
+                             <span className="font-mono">{formatCurrency(payrolls[0].baseSalary)}</span>
+                           </div>
+                           <div className="flex justify-between items-center text-sm">
+                             <span className="text-text-sec">Lương theo công thực tế ({Number(payrolls[0].workedHours || 0).toFixed(2)} h)</span>
+                             <span className="font-mono font-medium">{formatCurrency(actualBasePay)}</span>
+                           </div>
+                           <div className="flex justify-between items-center text-sm">
+                             <span className="text-text-sec">Phụ cấp</span>
+                             <span className="font-mono font-medium">{formatCurrency(payrolls[0].allowance)}</span>
+                           </div>
+                           <div className="flex justify-between items-center text-sm">
+                             <span className="text-text-sec">Thưởng làm thêm (OT)</span>
+                             <span className="font-mono font-medium text-green-600">{formatCurrency(payrolls[0].overtimePay)}</span>
+                           </div>
+                           <div className="pt-3 border-t border-dashed border-border flex justify-between items-center mt-4">
+                             <span className="font-semibold">Tổng thu nhập thực tế (Gross)</span>
+                             <span className="font-mono font-bold text-brand-600">
+                               {formatCurrency(actualGross)}
+                             </span>
+                           </div>
+                         </div>
                        </div>
-                       <div className="flex justify-between items-center text-sm">
-                         <span className="text-text-sec">Phụ cấp</span>
-                         <span className="font-mono font-medium">{formatCurrency(payrolls[0].allowance)}</span>
-                       </div>
-                       <div className="flex justify-between items-center text-sm">
-                         <span className="text-text-sec">Thưởng làm thêm (OT)</span>
-                         <span className="font-mono font-medium text-green-600">{formatCurrency(payrolls[0].overtimePay)}</span>
-                       </div>
-                       <div className="pt-3 border-t border-dashed border-border flex justify-between items-center mt-4">
-                         <span className="font-semibold">Tổng thu nhập (Gross)</span>
-                         <span className="font-mono font-bold text-brand-600">
-                           {formatCurrency(Number(payrolls[0].baseSalary) + Number(payrolls[0].allowance) + Number(payrolls[0].overtimePay))}
-                         </span>
-                       </div>
-                     </div>
-                   </div>
+                     );
+                   })()}
 
                    <div className="p-5 rounded-xl border border-border bg-surface shadow-sm">
                      <h3 className="font-bold mb-4 text-text-primary border-b border-border pb-2">Khấu trừ & Thuế</h3>
                      <div className="space-y-3 h-full flex flex-col">
                        <div className="flex justify-between items-center text-sm">
-                         <span className="text-text-sec">Khấu trừ (Đi trễ, vi phạm...)</span>
+                         <span className="text-text-sec">BHXH (10.5%) & Khấu trừ (Đi trễ...)</span>
                          <span className="font-mono font-medium text-red-500">-{formatCurrency(payrolls[0].deductions)}</span>
                        </div>
                        <div className="flex justify-between items-center text-sm">
-                         <span className="text-text-sec">Thuế thu nhập (5%)</span>
+                         <span className="text-text-sec">Thuế TNCN</span>
                          <span className="font-mono font-medium text-red-500">-{formatCurrency(payrolls[0].tax)}</span>
                        </div>
                        <div className="flex justify-between items-center text-sm mt-1">

@@ -292,7 +292,8 @@ class PayrollController {
         const manualAdvance = payroll && payroll.advancePayment ? parseFloat(payroll.advancePayment) : 0;
         const advancePayment = Math.max(manualAdvance, totalAdvanceApproved);
 
-        const netSalary = Math.max(0, grossSalary + allowance - totalDeductions - tax - advancePayment);
+        const totalGrossIncome = Math.round(grossSalary + allowance);
+        const netSalary = Math.max(0, totalGrossIncome - Math.round(totalDeductions) - Math.round(tax) - Math.round(advancePayment));
         
         const totalWorkedHours = totalRegularHours + totalWeekdayOvertimeHours + totalWeekendOvertimeHours;
         const payrollData = {
@@ -300,6 +301,7 @@ class PayrollController {
           allowance,
           workedHours: Math.round(totalWorkedHours * 10) / 10,
           overtimePay: Math.round(overtimePay),
+          grossSalary: totalGrossIncome,
           deductions: Math.round(totalDeductions),
           tax: Math.round(tax),
           advancePayment: Math.round(advancePayment),
@@ -487,6 +489,8 @@ class PayrollController {
         attendanceHtml += `</table>`;
 
         const formatCurrency = (val) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(val || 0);
+        const resolvedGross = PayrollController.resolveGrossSalary(payroll);
+        const totalDeductionsAndTax = Number(payroll.deductions || 0) + Number(payroll.tax || 0);
 
         if (payroll.employee?.email) {
           transporter.sendMail({
@@ -499,14 +503,19 @@ class PayrollController {
                 <p>Xin chào <strong>${payroll.employee.fullName}</strong> (${payroll.employee.code}),</p>
                 <p>Phòng Hành chính Nhân sự xin gửi bạn chi tiết bảng lương tháng này:</p>
                 
-                <ul style="list-style: none; padding-left: 0;">
-                  <li><strong>Lương cơ bản:</strong> ${formatCurrency(payroll.baseSalary)}</li>
-                  <li><strong>Phụ cấp:</strong> ${formatCurrency(payroll.allowance)}</li>
+                <ul style="list-style: none; padding-left: 0; line-height: 1.7;">
+                  <li><strong>Lương cơ bản (định mức tháng):</strong> ${formatCurrency(payroll.baseSalary)}</li>
                   <li><strong>Tổng giờ làm thực tế:</strong> ${Number(payroll.workedHours || 0).toFixed(2)} giờ</li>
-                  <li><strong>Thưởng OT (150%):</strong> <span style="color: green;">${formatCurrency(payroll.overtimePay)}</span></li>
-                  <li><strong>Khấu trừ &amp; Thuế:</strong> <span style="color: red;">${formatCurrency(Number(payroll.deductions) + Number(payroll.tax))}</span></li>
-                  <li><strong>Ứng lương:</strong> <span style="color: red;">${formatCurrency(payroll.advancePayment)}</span></li>
-                  <li><h3 style="color: #2563eb;">Thực nhận: ${formatCurrency(payroll.netSalary)}</h3></li>
+                  <li><strong>Phụ cấp:</strong> ${formatCurrency(payroll.allowance)}</li>
+                  <li><strong>Thưởng OT:</strong> <span style="color: green;">${formatCurrency(payroll.overtimePay)}</span></li>
+                  <li style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d1d5db;">
+                    <strong>Tổng thu nhập tháng (Gross thực tế):</strong> <span style="color: #1d4ed8; font-weight: bold;">${formatCurrency(resolvedGross)}</span>
+                  </li>
+                  <li><strong>Khấu trừ (BHXH 10.5%, đi trễ) &amp; Thuế TNCN:</strong> <span style="color: red;">-${formatCurrency(totalDeductionsAndTax)}</span></li>
+                  <li><strong>Ứng lương:</strong> <span style="color: red;">-${formatCurrency(payroll.advancePayment)}</span></li>
+                  <li style="margin-top: 6px; padding-top: 6px; border-top: 1px solid #d1d5db;">
+                    <h3 style="color: #2563eb; margin: 4px 0;">Thực nhận (Net): ${formatCurrency(payroll.netSalary)}</h3>
+                  </li>
                 </ul>
                 
                 <h3>Chi tiết điểm danh (Check-in/Check-out)</h3>
@@ -564,6 +573,7 @@ class PayrollController {
         { header: 'Phụ cấp', key: 'allowance', width: 15 },
         { header: 'Giờ làm', key: 'workedHours', width: 15 },
         { header: 'Tiền OT', key: 'overtimePay', width: 20 },
+        { header: 'Tổng thu nhập (Gross)', key: 'grossSalary', width: 22 },
         { header: 'Khấu trừ (Bảo hiểm & Đi trễ)', key: 'deductions', width: 25 },
         { header: 'Thuế', key: 'tax', width: 15 },
         { header: 'Ứng lương', key: 'advancePayment', width: 20 },
@@ -579,6 +589,7 @@ class PayrollController {
           allowance: p.allowance,
           workedHours: p.workedHours,
           overtimePay: p.overtimePay,
+          grossSalary: PayrollController.resolveGrossSalary(p),
           deductions: p.deductions,
           tax: p.tax,
           advancePayment: p.advancePayment,
@@ -601,6 +612,34 @@ class PayrollController {
       console.error('Error exporting excel:', error);
       res.status(500).json({ message: 'Lỗi server', error: error.message });
     }
+  }
+  static resolveGrossSalary(p) {
+    if (p?.grossSalary !== null && p?.grossSalary !== undefined) {
+      return Math.round(Number(p.grossSalary));
+    }
+    const baseSalary = Number(p?.baseSalary || 0);
+    const allowance = Number(p?.allowance || 0);
+    const overtimePay = Number(p?.overtimePay || 0);
+    const workedHours = Number(p?.workedHours || 0);
+    const totalDeductions = Number(p?.deductions || 0) + Number(p?.tax || 0) + Number(p?.advancePayment || 0);
+    const netSalary = Number(p?.netSalary || 0);
+
+    if (netSalary > 0) {
+      return Math.round(netSalary + totalDeductions);
+    }
+
+    const month = Number(p?.periodMonth || 1);
+    const year = Number(p?.periodYear || new Date().getFullYear());
+    const lastDay = new Date(year, month, 0).getDate();
+    let standardWorkingDays = 0;
+    for (let d = 1; d <= lastDay; d++) {
+      const dow = new Date(year, month - 1, d, 12, 0, 0).getDay();
+      if (dow !== 0 && dow !== 6) standardWorkingDays++;
+    }
+    const hourlyRate = baseSalary / ((standardWorkingDays || 22) * 8);
+    const estimatedOtHours = hourlyRate > 0 ? overtimePay / (hourlyRate * 1.5) : 0;
+    const regularHours = Math.max(0, workedHours - estimatedOtHours);
+    return Math.round(regularHours * hourlyRate + allowance + overtimePay);
   }
 }
 

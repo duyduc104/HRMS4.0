@@ -172,6 +172,11 @@ export function useGlobalSocket() {
       window.dispatchEvent(new CustomEvent('violation_reviewed', { detail: data }));
     });
 
+    // ADMIN YÊU CẦU GIẢI TRÌNH VI PHẠM REALTIME (BẬT FORM GIẢI TRÌNH NGAY CHO NHÂN VIÊN)
+    socket.on('violation_required', (data: any) => {
+      window.dispatchEvent(new CustomEvent('violation_required', { detail: data }));
+    });
+
     // AI PHÁT HIỆN BẤT THƯỜNG ACCESS LOG → cảnh báo Admin
     socket.on('security_anomaly_alert', (data: any) => {
       toast.error('🚨 PHÁT HIỆN BẤT THƯỜNG', 

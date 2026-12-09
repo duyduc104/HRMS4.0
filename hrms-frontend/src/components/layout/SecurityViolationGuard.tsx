@@ -48,8 +48,23 @@ export function SecurityViolationGuard({ children }: { children: React.ReactNode
       }
     };
 
+    const handleViolationRequired = (event: any) => {
+      const nextViolation = event.detail?.violation;
+      if (nextViolation) {
+        setViolation(nextViolation);
+        toast.error(
+          'Yêu cầu giải trình bảo mật',
+          'Quản trị viên yêu cầu bạn nộp giải trình về hành vi truy cập trang web bị cấm.'
+        );
+      }
+    };
+
     window.addEventListener('violation_reviewed', handleViolationReviewed);
-    return () => window.removeEventListener('violation_reviewed', handleViolationReviewed);
+    window.addEventListener('violation_required', handleViolationRequired);
+    return () => {
+      window.removeEventListener('violation_reviewed', handleViolationReviewed);
+      window.removeEventListener('violation_required', handleViolationRequired);
+    };
   }, [user]);
 
   const handleSubmit = async () => {

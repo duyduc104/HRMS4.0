@@ -194,20 +194,24 @@ export function MenuManagementTab() {
   const groups = Array.from(new Set(allMenus.map(m => m.group))).filter(Boolean);
 
   return (
-    <Card className="animate-fade-in">
-      <CardHeader className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-border">
-        <div>
-          <CardTitle className="flex items-center gap-2">
-            <Layers className="w-5 h-5 text-brand-500" />
-            Quản lý Dynamic Navigation Menu (Database API CRUD)
-          </CardTitle>
-          <p className="text-xs text-text-sec mt-1">
-            Toàn bộ Sidebar được lưu và tải từ Database qua API `/api/menu`. Bạn có thể Thêm mới, Sửa, Ẩn/Hiện hoặc Xóa menu trực tiếp tại đây.
-          </p>
+    <Card className="animate-fade-in rounded-2xl overflow-hidden border-border shadow-sm">
+      <CardHeader className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-border/80 bg-surface-alt/35">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-500/12 text-brand-600 dark:text-brand-400 flex items-center justify-center shrink-0">
+            <Layers className="w-4 h-4" />
+          </div>
+          <div>
+            <CardTitle className="text-sm font-bold">
+              Quản lý Menu Sidebar ({allMenus.length} mục)
+            </CardTitle>
+            <p className="text-xs text-text-muted mt-0.5">
+              Thêm mới, chỉnh sửa, ẩn/hiện hoặc phân quyền hiển thị từng mục trên thanh điều hướng.
+            </p>
+          </div>
         </div>
 
-        <Button onClick={() => setIsCreateModalOpen(true)}>
-          <Plus className="w-4 h-4 mr-1.5" /> Thêm Menu Mới
+        <Button size="sm" className="h-9 rounded-xl text-xs font-semibold shrink-0" onClick={() => setIsCreateModalOpen(true)}>
+          <Plus className="w-3.5 h-3.5 mr-1.5" /> Thêm Menu Mới
         </Button>
       </CardHeader>
 
