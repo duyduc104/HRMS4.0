@@ -79,7 +79,7 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
   
   // const dropdownRef = useRef<HTMLDivElement>(null);
   const notifDropdownRef = useRef<HTMLDivElement>(null);
-  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
+  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {

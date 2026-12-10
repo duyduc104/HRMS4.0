@@ -57,8 +57,14 @@ exports.mergeChunks = async (req, res) => {
 
     const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
     const total = parseInt(totalChunks, 10);
-    if (!safeFileId || isNaN(total) || total <= 0) {
-      return res.status(400).json({ message: 'Tham số ghép file không hợp lệ.' });
+    if (!safeFileId || isNaN(total) || total <= 0 || total > 50) {
+      return res.status(400).json({ message: 'Tham số ghép file không hợp lệ (tối đa 50 chunks).' });
+    }
+
+    const BLOCKED_EXTS = new Set(['.html', '.htm', '.svg', '.js', '.mjs', '.exe', '.bat', '.cmd', '.ps1', '.sh', '.php']);
+    const ext = path.extname(String(fileName)).toLowerCase();
+    if (BLOCKED_EXTS.has(ext)) {
+      return res.status(400).json({ message: `Định dạng file "${ext}" bị chặn vì lý do bảo mật.` });
     }
 
     const fileDir = path.join(TEMP_DIR, safeFileId);

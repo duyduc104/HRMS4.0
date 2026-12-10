@@ -447,11 +447,17 @@ class AttendanceController {
         return res.status(404).json({ message: 'Không tìm thấy bản ghi chấm công' });
       }
 
-      // Check permission: user must be owner or admin/manager
-      const userRoles = req.user.roles || [req.user.role];
-      const isManager = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager') || userRoles.includes('team_lead');
-      if (attendance.employeeId !== req.user.id && !isManager) {
-        return res.status(403).json({ message: 'Bạn không có quyền xem bản ghi này' });
+      // Check permission: chủ sở hữu, Admin/HR, hoặc Trưởng phòng/Trưởng nhóm cùng phòng ban
+      const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+      const isOwner = String(attendance.employeeId) === String(req.user.id);
+      const isAdminOrHR = userRoles.includes('admin') || userRoles.includes('hr_manager');
+      const isSameDeptManager =
+        (userRoles.includes('department_manager') || userRoles.includes('team_lead')) &&
+        Boolean(req.user.department) &&
+        attendance.employee?.department === req.user.department;
+
+      if (!isOwner && !isAdminOrHR && !isSameDeptManager) {
+        return res.status(403).json({ message: 'Bạn không có quyền xem bản ghi chấm công này' });
       }
 
       res.json(attendance);
@@ -528,10 +534,11 @@ class AttendanceController {
         });
       }
 
-      // Phát sự kiện Socket cho Admin
+      // Phát sự kiện Socket đúng phạm vi (chỉ admin_room và chính nhân viên nộp giải trình)
       const io = req.app.get('io');
       if (io) {
-        io.emit('explanation_submitted', attendance);
+        io.to('admin_room').emit('explanation_submitted', attendance);
+        io.to(String(userId)).emit('explanation_submitted', attendance);
         io.to('admin_room').emit('new_explanation_request', {
           title: 'Giải trình chấm công mới',
           message: `Nhân viên ${attendance.employee?.fullName || 'nhân viên'} vừa nộp giải trình cho ngày ${attendance.date}.`,

@@ -3,7 +3,7 @@
 // Chạy ngầm trên trình duyệt nhân viên, kiểm tra URL và gửi log
 // ============================================================
 
-const API_BASE = 'http://localhost:5000/api';
+let API_BASE = 'https://hrms40.me/api';
 let blockedRules = [];
 let employeeToken = '';
 let employeeId = '';
@@ -123,7 +123,10 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 });
 
 // ---- LOAD STORED CREDENTIALS ON STARTUP ----
-chrome.storage.local.get(['employeeToken', 'employeeId'], (data) => {
+chrome.storage.local.get(['employeeToken', 'employeeId', 'apiBase'], (data) => {
+  if (data.apiBase) {
+    API_BASE = data.apiBase;
+  }
   if (data.employeeToken && data.employeeId) {
     employeeToken = data.employeeToken;
     employeeId = data.employeeId;
@@ -135,10 +138,13 @@ chrome.storage.local.get(['employeeToken', 'employeeId'], (data) => {
 // ---- LISTEN FOR LOGIN/LOGOUT FROM POPUP ----
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'LOGIN') {
+    if (message.apiBase) {
+      API_BASE = message.apiBase;
+    }
     employeeToken = message.token;
     employeeId = message.employeeId;
     isLoggedIn = true;
-    chrome.storage.local.set({ employeeToken: message.token, employeeId: message.employeeId });
+    chrome.storage.local.set({ employeeToken: message.token, employeeId: message.employeeId, apiBase: API_BASE });
     syncRules();
     sendHeartbeat(); // Gửi heartbeat ngay khi đăng nhập
     closeAllIncognitoTabs(); // Quét và đóng toàn bộ tab ẩn danh đang mở
@@ -151,7 +157,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.storage.local.remove(['employeeToken', 'employeeId']);
     sendResponse({ success: true });
   } else if (message.type === 'GET_STATUS') {
-    sendResponse({ isLoggedIn, rulesCount: blockedRules.length, employeeId });
+    sendResponse({ isLoggedIn, rulesCount: blockedRules.length, employeeId, apiBase: API_BASE });
   }
   return true; // Keep channel open for async response
 });

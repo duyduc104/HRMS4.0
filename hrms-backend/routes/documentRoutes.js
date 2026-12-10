@@ -5,8 +5,21 @@ const documentCategoryController = require('../controllers/documentCategoryContr
 const authMiddleware = require('../middleware/authMiddleware');
 const roleMiddleware = require('../middleware/roleMiddleware');
 
+const path = require('path');
+const ALLOWED_DOC_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.txt', '.png', '.jpg', '.jpeg', '.webp']);
+
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() }); // Dùng memoryStorage để OCR buffer ngay trên memory
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 }, // Tối đa 25MB trên RAM chống OOM crash
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_DOC_EXTS.has(ext)) {
+      return cb(new Error('Định dạng tài liệu không được hỗ trợ (chỉ nhận PDF, Word, Excel, TXT, ảnh).'));
+    }
+    cb(null, true);
+  }
+});
 
 router.use(authMiddleware);
 

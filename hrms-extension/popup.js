@@ -1,4 +1,20 @@
-const API_BASE = 'http://localhost:5000/api';
+let API_BASE = 'https://hrms40.me/api';
+
+// Tự động đồng bộ API_BASE theo cấu hình đang lưu (hỗ trợ cả hrms40.me và localhost:5173)
+chrome.storage.local.get(['apiBase'], (data) => {
+  if (data.apiBase) API_BASE = data.apiBase;
+});
+
+if (chrome.tabs && chrome.tabs.query) {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const activeUrl = tabs?.[0]?.url || '';
+    if (activeUrl.startsWith('http://localhost:5173') || activeUrl.startsWith('http://127.0.0.1:5173')) {
+      API_BASE = `${new URL(activeUrl).origin}/api`;
+    } else if (activeUrl.startsWith('https://hrms40.me') || activeUrl.startsWith('https://www.hrms40.me')) {
+      API_BASE = `${new URL(activeUrl).origin}/api`;
+    }
+  });
+}
 
 const loginForm = document.getElementById('login-form');
 const loggedInView = document.getElementById('logged-in');
@@ -63,7 +79,8 @@ btnLogin.addEventListener('click', async () => {
     chrome.runtime.sendMessage({
       type: 'LOGIN',
       token: data.token,
-      employeeId: data.user.id
+      employeeId: data.user.id,
+      apiBase: API_BASE
     }, (response) => {
       if (response && response.success) {
         chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (status) => {

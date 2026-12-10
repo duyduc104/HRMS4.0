@@ -32,13 +32,21 @@ class KPIController {
       if (period) where.reviewPeriod = period;
       if (status) where.status = status;
 
+      const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+      const isAdminOrHR = userRoles.some(r => ['admin', 'hr_manager'].includes(r));
+      const empWhere = { isDeleted: false };
+      if (!isAdminOrHR) {
+        if (!req.user.department) return res.json([]);
+        empWhere.department = req.user.department;
+      }
+
       const kpis = await KPI.findAll({
         where,
         include: [{
           model: Employee,
           as: 'employee',
           attributes: ['id', 'fullName', 'code', 'department', 'username'],
-          where: { isDeleted: false }
+          where: empWhere
         }],
         order: [['createdAt', 'DESC']]
       });
@@ -61,12 +69,28 @@ class KPIController {
         return res.status(400).json({ message: 'Vui lòng cung cấp tiêu đề, điểm mục tiêu và kỳ đánh giá' });
       }
 
+      const parsedTarget = parseFloat(targetScore);
+      const parsedAchieved = parseFloat(achievedScore) || 0;
+      if (!Number.isFinite(parsedTarget) || parsedTarget < 0 || !Number.isFinite(parsedAchieved) || parsedAchieved < 0) {
+        return res.status(400).json({ message: 'Điểm mục tiêu và điểm đạt phải là số không âm hợp lệ' });
+      }
+
+      const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+      const isAdminOrHR = userRoles.some(r => ['admin', 'hr_manager'].includes(r));
+      if (!isAdminOrHR) {
+        const targetEmp = await Employee.findOne({ where: { id: targetEmpId, isDeleted: false }, attributes: ['id', 'department'] });
+        if (!targetEmp) return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
+        if (!req.user.department || targetEmp.department !== req.user.department) {
+          return res.status(403).json({ message: 'Bạn chỉ được giao KPI cho nhân viên thuộc phòng ban mình.' });
+        }
+      }
+
       const kpi = await KPI.create({
         employeeId: targetEmpId,
         title,
         description,
-        targetScore: parseFloat(targetScore),
-        achievedScore: parseFloat(achievedScore) || 0,
+        targetScore: parsedTarget,
+        achievedScore: parsedAchieved,
         status,
         reviewPeriod
       });
@@ -91,16 +115,32 @@ class KPIController {
   static async updateKPI(req, res) {
     try {
       const { id } = req.params;
-      const kpi = await KPI.findByPk(id);
+      const kpi = await KPI.findByPk(id, {
+        include: [{ model: Employee, as: 'employee', attributes: ['id', 'department'] }]
+      });
       if (!kpi) {
         return res.status(404).json({ message: 'Không tìm thấy KPI' });
+      }
+
+      const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+      const isAdminOrHR = userRoles.some(r => ['admin', 'hr_manager'].includes(r));
+      if (!isAdminOrHR && (!req.user.department || kpi.employee?.department !== req.user.department)) {
+        return res.status(403).json({ message: 'Bạn chỉ được chỉnh sửa KPI của nhân viên thuộc phòng ban mình.' });
       }
 
       const { title, description, targetScore, achievedScore, status, reviewPeriod } = req.body;
       if (title !== undefined) kpi.title = title;
       if (description !== undefined) kpi.description = description;
-      if (targetScore !== undefined) kpi.targetScore = parseFloat(targetScore);
-      if (achievedScore !== undefined) kpi.achievedScore = parseFloat(achievedScore);
+      if (targetScore !== undefined) {
+        const val = parseFloat(targetScore);
+        if (!Number.isFinite(val) || val < 0) return res.status(400).json({ message: 'Điểm mục tiêu không hợp lệ' });
+        kpi.targetScore = val;
+      }
+      if (achievedScore !== undefined) {
+        const val = parseFloat(achievedScore);
+        if (!Number.isFinite(val) || val < 0) return res.status(400).json({ message: 'Điểm đạt không hợp lệ' });
+        kpi.achievedScore = val;
+      }
       if (status !== undefined) kpi.status = status;
       if (reviewPeriod !== undefined) kpi.reviewPeriod = reviewPeriod;
 
@@ -128,23 +168,28 @@ class KPIController {
     try {
       const { id } = req.params;
       const { achievedScore, status } = req.body;
-      const kpi = await KPI.findByPk(id);
+      const kpi = await KPI.findByPk(id, {
+        include: [{ model: Employee, as: 'employee', attributes: ['id', 'department'] }]
+      });
 
       if (!kpi) {
         return res.status(404).json({ message: 'Không tìm thấy KPI' });
       }
 
-      // Chỉ chủ sở hữu KPI hoặc Admin/Manager mới được cập nhật
-      const isOwner = kpi.employeeId === req.user.id;
-      const userRoles = req.user.roles || [req.user.role];
-      const isManager = userRoles.includes('admin') || userRoles.includes('hr_manager') || userRoles.includes('department_manager');
+      // Chỉ chủ sở hữu KPI, Admin/HR, hoặc Trưởng phòng cùng phòng ban mới được cập nhật
+      const isOwner = String(kpi.employeeId) === String(req.user.id);
+      const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+      const isAdminOrHR = userRoles.includes('admin') || userRoles.includes('hr_manager');
+      const isSameDeptManager = userRoles.includes('department_manager') && req.user.department && kpi.employee?.department === req.user.department;
 
-      if (!isOwner && !isManager) {
+      if (!isOwner && !isAdminOrHR && !isSameDeptManager) {
         return res.status(403).json({ message: 'Bạn không có quyền cập nhật KPI này' });
       }
 
       if (achievedScore !== undefined) {
-        kpi.achievedScore = parseFloat(achievedScore);
+        const val = parseFloat(achievedScore);
+        if (!Number.isFinite(val) || val < 0) return res.status(400).json({ message: 'Điểm đạt phải là số không âm hợp lệ' });
+        kpi.achievedScore = val;
         // Tự động gợi ý status dựa vào điểm đạt
         if (!status) {
           if (kpi.achievedScore >= kpi.targetScore) {

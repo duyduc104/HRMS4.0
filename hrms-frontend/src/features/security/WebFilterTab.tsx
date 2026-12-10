@@ -28,7 +28,7 @@ export function WebFilterTab() {
   const [subTab, setSubTab] = useState<'logs' | 'rules' | 'extension'>('logs');
 
   const { token } = useAuthStore();
-  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
+  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
 
   const resolveLogEmployee = (log: any) => {
     const embedded = log?.employee || log?.Employee;

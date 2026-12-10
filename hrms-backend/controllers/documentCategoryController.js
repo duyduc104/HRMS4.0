@@ -1,4 +1,4 @@
-const { DocumentCategory } = require('../models');
+const { DocumentCategory, Document } = require('../models');
 
 // Ham nay dung de lay toan bo danh muc tai lieu, cong van trong he thong theo thu tu sap xep
 exports.getCategories = async (req, res) => {
@@ -42,6 +42,10 @@ exports.updateCategory = async (req, res) => {
     const category = await DocumentCategory.findByPk(id);
     if (!category) return res.status(404).json({ message: 'Không tìm thấy danh mục' });
 
+    if (parentId !== undefined && parentId !== null && String(parentId) === String(id)) {
+      return res.status(400).json({ message: 'Danh mục không thể là danh mục cha của chính nó' });
+    }
+
     await category.update({
       name: name !== undefined ? name : category.name,
       parentId: parentId !== undefined ? parentId : category.parentId,
@@ -55,17 +59,25 @@ exports.updateCategory = async (req, res) => {
 };
 
 // Ham nay dung de xoa mot danh muc tai lieu
-// Giai thich code khong thuan: Kiem tra rang buoc neu danh muc dang co danh muc con (children > 0) thi chan khong cho xoa de tranh mat lien ket cay thu muc
+// Giai thich code khong thuan: Kiem tra rang buoc neu danh muc dang co danh muc con (children > 0) hoac van con tai lieu truc thuoc thi chan khong cho xoa
 exports.deleteCategory = async (req, res) => {
   try {
     const { id } = req.params;
     const category = await DocumentCategory.findByPk(id);
     if (!category) return res.status(404).json({ message: 'Không tìm thấy danh mục' });
 
-    // Cần kiểm tra xem có tài liệu hoặc danh mục con nào không trước khi xóa
-    const children = await DocumentCategory.count({ where: { parentId: id } });
+    // Kiểm tra danh mục con và tài liệu thuộc danh mục này trước khi xóa
+    const [children, docCount] = await Promise.all([
+      DocumentCategory.count({ where: { parentId: id } }),
+      Document.count({ where: { categoryId: id } })
+    ]);
     if (children > 0) {
       return res.status(400).json({ message: 'Không thể xóa danh mục có chứa danh mục con' });
+    }
+    if (docCount > 0) {
+      return res.status(400).json({
+        message: `Không thể xóa danh mục vì vẫn còn ${docCount} tài liệu thuộc danh mục này. Vui lòng chuyển tài liệu sang danh mục khác trước.`
+      });
     }
 
     await category.destroy();

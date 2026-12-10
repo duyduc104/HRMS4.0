@@ -195,14 +195,14 @@ class PayrollController {
             const checkOut = new Date(att.checkOutTime);
             let hours = (checkOut - checkIn) / (1000 * 60 * 60);
 
-            const noonStart = new Date(att.date + 'T12:00:00');
-            const noonEnd = new Date(att.date + 'T13:00:00');
+            const noonStart = new Date(`${att.date}T12:00:00+07:00`);
+            const noonEnd = new Date(`${att.date}T13:00:00+07:00`);
             if (checkIn <= noonStart && checkOut >= noonEnd) {
                hours -= 1; 
             }
             if (hours <= 0) return;
 
-            const attendanceDateObj = new Date(att.date + 'T12:00:00');
+            const attendanceDateObj = new Date(`${att.date}T12:00:00+07:00`);
             const attendanceDay = attendanceDateObj.getDay(); 
 
             // CHUAN BLLD 2019 (Dieu 98):
@@ -474,7 +474,10 @@ class PayrollController {
             const checkIn = new Date(att.checkInTime);
             const checkOut = new Date(att.checkOutTime);
             hours = (checkOut - checkIn) / (1000 * 60 * 60);
-            if (hours > 5) hours -= 1; // Nghỉ trưa
+            const noonStart = new Date(`${att.date}T12:00:00+07:00`);
+            const noonEnd = new Date(`${att.date}T13:00:00+07:00`);
+            if (checkIn <= noonStart && checkOut >= noonEnd) hours -= 1; // Nghỉ trưa chuẩn giờ VN (+07:00)
+            if (hours < 0) hours = 0;
           }
           
           attendanceHtml += `

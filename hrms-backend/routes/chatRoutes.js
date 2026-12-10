@@ -6,17 +6,30 @@ const path = require('path');
 
 const router = express.Router();
 
-// Thiết lập Multer
+const ALLOWED_CHAT_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.txt', '.zip']);
+
+// Thiết lập Multer (giới hạn 10MB & chặn file thực thi/HTML/SVG chống Stored XSS)
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    cb(null, 'public/uploads/')
+    cb(null, 'public/uploads/');
   },
   filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9)
-    cb(null, uniqueSuffix + path.extname(file.originalname))
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, uniqueSuffix + ext);
   }
 });
-const upload = multer({ storage: storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_CHAT_EXTS.has(ext)) {
+      return cb(new Error('Định dạng file không được phép tải lên trong chat.'));
+    }
+    cb(null, true);
+  }
+});
 
 // Lấy lịch sử nhắn tin với 1 người hoặc bot
 router.get('/history/:partnerId', authMiddleware, ChatController.getHistory);

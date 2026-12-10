@@ -28,7 +28,7 @@ export function AttendanceCalendar({ year, month, records }: AttendanceCalendarP
   );
   const allRoles = [...new Set([userRole, ...userRoles])];
   const isManager = allRoles.some(r => ['admin', 'hr_manager', 'department_manager', 'team_lead'].includes(r));
-  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
+  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
 
   useEffect(() => {
     setLocalRecords(records);

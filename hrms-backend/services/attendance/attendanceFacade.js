@@ -358,18 +358,27 @@ class AttendanceFacade {
       status = 'Late';
     }
 
-    // Bước 7: Lưu bản ghi chấm công vào CSDL
+    // Bước 7: Lưu bản ghi chấm công vào CSDL (nếu hôm nay đã có bản ghi rỗng/Absent thì cập nhật thay vì tạo trùng)
     const checkInNote = geoResult?.exempted
       ? 'Chấm công từ xa (Remote - Face ID)'
       : 'Chấm công tại văn phòng (Face ID + GPS)';
 
-    const attendance = await Attendance.create({
-      employeeId: userId,
-      date: today,
-      checkInTime: now,
-      status: status,
-      notes: checkInNote,
-    });
+    let attendance;
+    if (existingRecord) {
+      attendance = await existingRecord.update({
+        checkInTime: now,
+        status: status,
+        notes: checkInNote,
+      });
+    } else {
+      attendance = await Attendance.create({
+        employeeId: userId,
+        date: today,
+        checkInTime: now,
+        status: status,
+        notes: checkInNote,
+      });
+    }
 
     console.log(`[Attendance] ✅ Check-in successful for ${user.fullName} at ${now.toLocaleTimeString()}`);
 

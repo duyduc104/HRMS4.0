@@ -60,8 +60,16 @@ router.get('/', authMiddleware, async (req, res) => {
 router.post('/:id/force-logout', authMiddleware, roleMiddleware('admin', 'hr_manager'), async (req, res) => {
   try {
     const employeeId = req.params.id;
-    const employee = await Employee.findByPk(employeeId);
+    const employee = await Employee.findByPk(employeeId, {
+      include: [{ model: Role, as: 'roles', attributes: ['name'] }]
+    });
     if (!employee) return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
+
+    const requesterRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase());
+    const targetRoles = (employee.roles || []).map(r => String(r.name || '').toLowerCase());
+    if (!requesterRoles.includes('admin') && targetRoles.includes('admin')) {
+      return res.status(403).json({ message: 'Bạn không có quyền cưỡng chế đăng xuất tài khoản Quản trị viên (Admin).' });
+    }
 
     // Phát sự kiện qua socket.io đúng tới room của nhân viên cần đăng xuất (không phát toàn cục tránh đá nhầm Admin/người khác)
     const io = req.app.get('io');
@@ -273,6 +281,15 @@ router.get('/:id', authMiddleware, async (req, res) => {
     if (!emp) {
       return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
     }
+
+    // Trưởng phòng / Trưởng nhóm chỉ được xem hồ sơ chi tiết (CCCD, STK...) của nhân viên cùng phòng ban
+    const isCompanyWideViewer = requesterRoles.some(r => ['admin', 'hr_manager', 'accountant'].includes(r));
+    if (!isCompanyWideViewer && String(req.user.id) !== String(emp.id)) {
+      if (!req.user.department || emp.department !== req.user.department) {
+        return res.status(403).json({ message: 'Bạn chỉ có quyền xem hồ sơ chi tiết của nhân viên trong phòng ban mình.' });
+      }
+    }
+
     res.json(emp);
   } catch (error) {
     console.error('Lỗi khi lấy thông tin nhân viên:', error);
@@ -298,6 +315,14 @@ router.put('/:id', authMiddleware, roleMiddleware('admin', 'hr_manager'), async 
       typeof r === 'string' ? r.toLowerCase() : r.name?.toLowerCase()
     );
     const isAdmin = requesterRoles.includes('admin');
+    const targetRoles = (emp.roles || []).map(r => String(r.name || '').toLowerCase());
+
+    // Bảo vệ tài khoản Admin: HR Manager không được sửa trạng thái/thông tin của Admin
+    if (!isAdmin && targetRoles.includes('admin')) {
+      return res.status(403).json({
+        message: 'Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa tài khoản Admin!'
+      });
+    }
 
     const { fullName, department, status, role, allowRemoteAttendance, position, joinDate } = req.body;
 

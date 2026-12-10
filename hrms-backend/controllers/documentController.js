@@ -345,8 +345,12 @@ exports.previewDocument = async (req, res) => {
       return res.status(404).json({ message: 'File không tồn tại trên hệ thống lưu trữ' });
     }
 
-    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName || 'document')}"`);
+    const SAFE_INLINE_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain']);
+    const mime = doc.mimeType || 'application/octet-stream';
+    const disposition = SAFE_INLINE_MIMES.has(mime) ? 'inline' : 'attachment';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${encodeURIComponent(doc.fileName || 'document')}"`);
     fs.createReadStream(filePath).pipe(res);
   } catch (error) {
     console.error('Lỗi preview tài liệu:', error);

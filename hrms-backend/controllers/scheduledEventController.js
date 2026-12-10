@@ -88,6 +88,36 @@ exports.getEvents = async (req, res) => {
   }
 };
 
+const path = require('path');
+const fs = require('fs');
+const ATTACHMENTS_DIR = path.resolve(__dirname, '../public/uploads/attachments');
+
+function sanitizeEmailAttachments(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return [];
+  const safeList = [];
+  for (const item of attachments) {
+    if (!item || typeof item !== 'object') continue;
+    let rawPath = item.path || '';
+    if (!rawPath && typeof item.url === 'string' && item.url.startsWith('/uploads/attachments/')) {
+      rawPath = path.join(ATTACHMENTS_DIR, path.basename(item.url));
+    }
+    if (!rawPath || typeof rawPath !== 'string') continue;
+
+    const resolved = path.resolve(rawPath);
+    if (!resolved.startsWith(ATTACHMENTS_DIR + path.sep)) {
+      throw new Error('Đường dẫn tệp đính kèm không hợp lệ (chỉ chấp nhận file đã tải lên hệ thống).');
+    }
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Tệp đính kèm không tồn tại: ${path.basename(resolved)}`);
+    }
+    safeList.push({
+      filename: path.basename(String(item.filename || path.basename(resolved))),
+      path: resolved
+    });
+  }
+  return safeList;
+}
+
 // Ham nay dung de len lich hen gio gui email tu dong toi nhan vien, phong ban hoac toan the cong ty
 exports.scheduleEmail = async (req, res) => {
   try {
@@ -97,15 +127,32 @@ exports.scheduleEmail = async (req, res) => {
       return res.status(400).json({ message: 'Vui lòng cung cấp đủ thông tin: title, scheduledAt, to, subject, body' });
     }
 
+    let safeAttachments = [];
+    try {
+      safeAttachments = sanitizeEmailAttachments(attachments);
+    } catch (attErr) {
+      return res.status(400).json({ message: attErr.message });
+    }
+
+    const userRoles = (req.user.roles || [req.user.role]).map(r => String(r).toLowerCase().replace(/\s+/g, '_'));
+    const isAdminOrHR = userRoles.some(r => ['admin', 'hr_manager'].includes(r));
+    const isDeptManager = userRoles.includes('department_manager');
+
     let toArray = Array.isArray(to) ? to : to.split(',').map(s => s.trim());
     let finalEmails = new Set();
 
     for (const target of toArray) {
       if (target === 'ALL') {
+        if (!isAdminOrHR) {
+          return res.status(403).json({ message: 'Chỉ Admin hoặc HR Manager mới được gửi email hàng loạt tới toàn công ty (ALL).' });
+        }
         const allEmps = await Employee.findAll({ where: { isDeleted: false }, attributes: ['email'] });
         allEmps.forEach(e => { if (e.email) finalEmails.add(e.email); });
       } else if (target.startsWith('DEPT:')) {
         const deptName = target.substring(5);
+        if (!isAdminOrHR && !(isDeptManager && req.user.department && req.user.department === deptName)) {
+          return res.status(403).json({ message: 'Bạn không có quyền gửi email hàng loạt tới phòng ban này.' });
+        }
         const deptEmps = await Employee.findAll({ 
           where: { department: deptName, isDeleted: false },
           attributes: ['email']
@@ -128,7 +175,7 @@ exports.scheduleEmail = async (req, res) => {
       type: 'EMAIL',
       scheduledAt: new Date(scheduledAt),
       status: 'PENDING',
-      payload: { to: finalRecipients, subject, body, attachments: attachments || [] }
+      payload: { to: finalRecipients, subject, body, attachments: safeAttachments }
     });
 
     try {

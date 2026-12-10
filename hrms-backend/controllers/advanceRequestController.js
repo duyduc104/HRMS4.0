@@ -1,4 +1,4 @@
-const { AdvanceRequest, Employee, Payroll, Salary, ScheduledEvent } = require('../models');
+const { AdvanceRequest, Employee, Payroll, Salary, ScheduledEvent, sequelize } = require('../models');
 const { Op } = require('sequelize');
 const { getPagination, formatPaginatedResponse } = require('../utils/pagination');
 const { getVietnamDate } = require('../utils/dateUtils');
@@ -229,21 +229,54 @@ class AdvanceRequestController {
         updateData.rejectionReason = rejectionReason || 'Cấp quản lý từ chối yêu cầu tạm ứng';
       }
 
-      await request.update(updateData);
-
-      // Nếu Approved, cộng dồn số tiền vào bảng Payroll nếu đã có bản ghi (chưa Paid)
-      if (status === 'Approved') {
-        if (existingPayroll) {
-          const currentAdvance = parseFloat(existingPayroll.advancePayment || 0);
-          const newAdvance = currentAdvance + parseFloat(request.amount);
-          const newNetSalary = parseFloat(existingPayroll.netSalary) - parseFloat(request.amount);
-          
-          await existingPayroll.update({
-            advancePayment: newAdvance,
-            netSalary: Math.max(0, newNetSalary)
-          });
+      // Chạy trong Transaction kèm điều kiện nguyên tử status = 'Pending' để chống Race Condition trừ lương 2 lần
+      const txResult = await sequelize.transaction(async (t) => {
+        const [affected] = await AdvanceRequest.update(updateData, {
+          where: { id: request.id, status: 'Pending' },
+          transaction: t
+        });
+        if (affected === 0) {
+          return { conflict: true };
         }
 
+        if (status === 'Approved') {
+          const lockedPayroll = await Payroll.findOne({
+            where: {
+              employeeId: request.employeeId,
+              periodMonth: request.periodMonth,
+              periodYear: request.periodYear
+            },
+            transaction: t
+          });
+          if (lockedPayroll && lockedPayroll.status === 'Paid') {
+            throw Object.assign(
+              new Error(`Bảng lương tháng ${request.periodMonth}/${request.periodYear} của nhân viên này đã được chi trả (Paid), không thể duyệt tạm ứng vào kỳ đã chốt!`),
+              { statusCode: 400 }
+            );
+          }
+          if (lockedPayroll) {
+            const currentAdvance = parseFloat(lockedPayroll.advancePayment || 0);
+            const newAdvance = currentAdvance + parseFloat(request.amount);
+            const newNetSalary = parseFloat(lockedPayroll.netSalary) - parseFloat(request.amount);
+            await lockedPayroll.update(
+              {
+                advancePayment: newAdvance,
+                netSalary: Math.max(0, newNetSalary)
+              },
+              { transaction: t }
+            );
+          }
+        }
+        return { conflict: false };
+      });
+
+      if (txResult.conflict) {
+        return res.status(400).json({ message: 'Yêu cầu ứng lương này đã được xử lý trước đó, không thể duyệt lặp' });
+      }
+
+      await request.reload();
+
+      if (status === 'Approved') {
         // --- Gửi email thông báo cho nhân viên ---
         if (request.employee && request.employee.email) {
           await ScheduledEvent.create({
@@ -276,6 +309,9 @@ class AdvanceRequestController {
 
       res.json({ message: `Đã cập nhật trạng thái thành ${status}`, request });
     } catch (error) {
+      if (error.statusCode === 400) {
+        return res.status(400).json({ message: error.message });
+      }
       console.error('[AdvanceRequest updateStatus]', error);
       res.status(500).json({ message: 'Lỗi server', error: error.message });
     }

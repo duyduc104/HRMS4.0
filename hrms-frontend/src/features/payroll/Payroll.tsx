@@ -45,6 +45,7 @@ export function Payroll() {
   const [simulateRequest, setSimulateRequest] = useState<any>(null);
   const [isSimulating, setIsSimulating] = useState(false);
   const [isWebhookSimulatorOpen, setIsWebhookSimulatorOpen] = useState(false);
+  const [sepaySandboxMode, setSepaySandboxMode] = useState(false);
   const [editAdvanceModal, setEditAdvanceModal] = useState<{ item: any; amount: string } | null>(null);
 
   const userRole = (user?.role || '').toLowerCase().replace(/\s+/g, '_');
@@ -144,16 +145,26 @@ export function Payroll() {
     fetchPendingExplanations();
   }, [fetchPayroll, fetchPendingExplanations]);
 
-  // Lắng nghe sự kiện thanh toán lương realtime qua Socket.io (cập nhật ngay khi kế toán giả lập chuyển khoản)
+  // Kiểm tra chế độ SePay Production hay Sandbox từ Backend để tự động ẩn/hiện công cụ giả lập
+  useEffect(() => {
+    if (!isAdminOrHR) return;
+    api
+      .get('/sepay/mode')
+      .then((res) => setSepaySandboxMode(Boolean(res.data?.sandboxMode)))
+      .catch(() => setSepaySandboxMode(false));
+  }, [isAdminOrHR]);
+
+  // Lắng nghe sự kiện thanh toán lương realtime qua Socket.io (tự động đóng popup QR khi SePay xác nhận)
   useEffect(() => {
     if (!token) return;
     const backendUrl = import.meta.env.VITE_API_URL
-      ? import.meta.env.VITE_API_URL.replace('/api', '')
-      : 'http://localhost:5000';
+      ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '')
+      : window.location.origin;
     const socket = io(backendUrl, { auth: { token } });
 
     socket.on('payroll_payment_success', (data: any) => {
       toast.success('Lương đã về tài khoản!', data?.message || 'Phiếu lương đã được thanh toán qua SePay.');
+      setSimulateRequest(null);
       fetchPayroll();
     });
 
@@ -363,12 +374,12 @@ export function Payroll() {
       label: '',
       render: (item) => (
         <div className="flex gap-2 items-center flex-nowrap">
-          {item.status === 'Approved' && canManage && (
+          {item.status === 'Approved' && canManage && Number(item.netSalary || 0) > 0 && (
             <Button variant="primary" size="sm" className="whitespace-nowrap flex-shrink-0" onClick={() => setSimulateRequest(item)}>
               Giải ngân
             </Button>
           )}
-          {item.status === 'Paid' && canManage && (
+          {item.status === 'Paid' && canManage && sepaySandboxMode && (
             <Button
               variant="outline"
               size="sm"
@@ -818,15 +829,17 @@ export function Payroll() {
                   <Download className="w-3.5 h-3.5 mr-1.5" />
                   Xuất Excel
                 </Button>
-                <Button
-                  size="sm"
-                  onClick={() => setIsWebhookSimulatorOpen(true)}
-                  className="h-9 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
-                >
-                  <Landmark className="w-3.5 h-3.5 mr-1.5" />
-                  Sandbox SePay
-                </Button>
-                {payrolls.some(p => p.status === 'Approved') && (
+                {sepaySandboxMode && (
+                  <Button
+                    size="sm"
+                    onClick={() => setIsWebhookSimulatorOpen(true)}
+                    className="h-9 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
+                  >
+                    <Landmark className="w-3.5 h-3.5 mr-1.5" />
+                    Sandbox SePay
+                  </Button>
+                )}
+                {sepaySandboxMode && payrolls.some(p => p.status === 'Approved') && (
                   <Button size="sm" onClick={handleBulkSimulatePayment} disabled={isSimulating} className="h-9 rounded-xl text-xs font-semibold bg-orange-500 hover:bg-orange-600 text-white">
                     <DollarSign className="w-3.5 h-3.5 mr-1" />
                     Giải ngân tất cả
@@ -1268,7 +1281,9 @@ export function Payroll() {
               <div className="font-bold text-base flex items-center gap-2">
                 <DollarSign className="w-5 h-5" />
                 <span>Cổng Thanh Toán SePay</span>
-                <span className="text-[11px] font-medium bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
+                {sepaySandboxMode && (
+                  <span className="text-[11px] font-medium bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
+                )}
               </div>
               <button
                 type="button"
@@ -1288,12 +1303,23 @@ export function Payroll() {
                 const rawBankName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
                 const rawBankAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
                 const isDemoBank = !rawBankName || !rawBankAcc;
+
+                if (isDemoBank && !sepaySandboxMode) {
+                  return (
+                    <div className="w-full bg-red-50 px-4 py-3 border border-red-200 rounded-lg text-center mb-4 text-red-700 text-xs leading-relaxed">
+                      <strong>Nhân viên chưa khai báo tài khoản ngân hàng.</strong>
+                      <br />
+                      Vui lòng cập nhật tên ngân hàng &amp; số tài khoản thật trước khi tạo mã VietQR giải ngân.
+                    </div>
+                  );
+                }
+
                 const bName = rawBankName || 'MBBank';
                 const bAcc = rawBankAcc || '0000123456789';
 
                 return (
                   <>
-                    {isDemoBank && (
+                    {isDemoBank && sepaySandboxMode && (
                       <div className="w-full bg-amber-50 px-3 py-2 border border-amber-200 rounded-lg text-center mb-3 text-amber-800 text-xs">
                         Nhân viên chưa khai báo STK — tự động dùng <strong>STK Demo Sandbox ({bName})</strong> để hiển thị mã VietQR mẫu.
                       </div>
@@ -1315,7 +1341,7 @@ export function Payroll() {
                     
                     <div className="p-1 border-2 border-dashed border-blue-200 rounded-xl bg-white mb-5 hover:border-blue-400 transition-colors w-44 h-44 flex items-center justify-center">
                       <img 
-                        src={`https://img.vietqr.io/image/${bName}-${bAcc}-compact2.png?amount=${Math.round(Number(simulateRequest.netSalary || 0))}&addInfo=L${simulateRequest.id}&accountName=${encodeURIComponent(simulateRequest.employee?.fullName || 'NHAN VIEN DEMO')}`} 
+                        src={`https://img.vietqr.io/image/${bName}-${bAcc}-compact2.png?amount=${Math.round(Number(simulateRequest.netSalary || 0))}&addInfo=L${simulateRequest.id}&accountName=${encodeURIComponent(simulateRequest.employee?.fullName || 'NHAN VIEN')}`} 
                         alt="VietQR" 
                         className="w-full h-full object-contain"
                       />
@@ -1324,26 +1350,40 @@ export function Payroll() {
                 );
               })()}
 
-              {/* Simulation Actions */}
-              <div className="w-full space-y-2 mt-1">
-                <div className="text-xs text-center text-gray-400 mb-2 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
-                <Button 
-                  className="w-full bg-green-600 hover:bg-green-700 text-white shadow-sm" 
-                  onClick={handleSimulatePayment} 
-                  isLoading={isSimulating}
-                >
-                  <FileCheck className="w-4 h-4 mr-2" /> Thanh toán Thành công
-                </Button>
-                <Button 
-                  className="w-full bg-red-600 hover:bg-red-700 text-white shadow-sm" 
-                  onClick={() => {
-                    toast.error('Lỗi giao dịch', 'Mô phỏng ngân hàng từ chối thanh toán.');
-                    setSimulateRequest(null);
-                  }}
-                >
-                  <span className="w-4 h-4 mr-2 text-xl font-bold flex items-center justify-center leading-none">&times;</span> Lỗi giao dịch
-                </Button>
-              </div>
+              {sepaySandboxMode ? (
+                <div className="w-full space-y-2 mt-1">
+                  <div className="text-xs text-center text-gray-400 mb-2 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
+                  <Button 
+                    className="w-full bg-green-600 hover:bg-green-700 text-white shadow-sm" 
+                    onClick={handleSimulatePayment} 
+                    isLoading={isSimulating}
+                  >
+                    <FileCheck className="w-4 h-4 mr-2" /> Thanh toán Thành công
+                  </Button>
+                  <Button 
+                    className="w-full bg-red-600 hover:bg-red-700 text-white shadow-sm" 
+                    onClick={() => {
+                      toast.error('Lỗi giao dịch', 'Mô phỏng ngân hàng từ chối thanh toán.');
+                      setSimulateRequest(null);
+                    }}
+                  >
+                    <span className="w-4 h-4 mr-2 text-xl font-bold flex items-center justify-center leading-none">&times;</span> Lỗi giao dịch
+                  </Button>
+                </div>
+              ) : (
+                <div className="w-full space-y-3 mt-1">
+                  <div className="text-xs text-center text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+                    Quét mã VietQR bằng app ngân hàng — hệ thống sẽ tự động xác nhận qua SePay Webhook ngay khi chuyển khoản thành công.
+                  </div>
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setSimulateRequest(null)}
+                  >
+                    Đóng
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </div>,

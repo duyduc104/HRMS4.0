@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { Op } = require('sequelize');
-const { AdvanceRequest, Employee, Payroll } = require('../models');
+const { AdvanceRequest, Employee, Payroll, sequelize } = require('../models');
 
 const DEMO_FALLBACK_TOKEN = 'SEPAY_SANDBOX_DEMO_TOKEN';
 
@@ -186,9 +186,19 @@ class SepayController {
       );
 
       const hasTransferAmount = transferAmount !== undefined && transferAmount !== null && transferAmount !== '';
+      // Ở Production bắt buộc phải có transferAmount hợp lệ (không cho phép bỏ trống để bypass đối soát)
+      if (!sandboxEnabled && !hasTransferAmount) {
+        return res.status(400).json({
+          success: false,
+          code: 'MISSING_TRANSFER_AMOUNT',
+          message: 'Thiếu số tiền chuyển khoản (transferAmount) trong payload Webhook.',
+          processedItems: [],
+          skippedItems
+        });
+      }
       const numericTransferAmount = hasTransferAmount ? Math.round(Number(transferAmount)) : expectedTotal;
 
-      if (hasTransferAmount && (!Number.isFinite(numericTransferAmount) || numericTransferAmount < expectedTotal)) {
+      if ((hasTransferAmount || !sandboxEnabled) && (!Number.isFinite(numericTransferAmount) || numericTransferAmount < expectedTotal)) {
         for (const a of validAdvances) {
           skippedItems.push({
             code: `TU${a.id}`,
@@ -217,19 +227,42 @@ class SepayController {
         });
       }
 
-      // 4. Thực hiện cập nhật trạng thái Paid & phát thông báo Realtime Socket.io
+      // 4. Thực hiện cập nhật trạng thái Paid trong Transaction kèm điều kiện nguyên tử (chống gạch nợ trùng khi retry song song)
       const now = new Date();
       const txRef = referenceCode
         ? `${gateway}-${referenceCode}`
         : `${gateway}-SIM-${Date.now()}`;
       const io = req.app.get('io') || global.io;
+      const updatedAdvances = [];
+      const updatedPayrolls = [];
 
-      for (const reqItem of validAdvances) {
-        await reqItem.update({
-          isPaid: true,
-          paymentDate: now
-        });
+      await sequelize.transaction(async (t) => {
+        for (const reqItem of validAdvances) {
+          const [affected] = await AdvanceRequest.update(
+            { isPaid: true, paymentDate: now },
+            { where: { id: reqItem.id, isPaid: false, status: 'Approved' }, transaction: t }
+          );
+          if (affected > 0) {
+            updatedAdvances.push(reqItem);
+          } else {
+            skippedItems.push({ code: `TU${reqItem.id}`, type: 'advance', employeeName: reqItem.employee?.fullName, reason: 'Đã được xử lý bởi giao dịch đồng thời khác' });
+          }
+        }
 
+        for (const payItem of validPayrolls) {
+          const [affected] = await Payroll.update(
+            { status: 'Paid', paymentDate: now, transactionRef: txRef },
+            { where: { id: payItem.id, status: 'Approved' }, transaction: t }
+          );
+          if (affected > 0) {
+            updatedPayrolls.push(payItem);
+          } else {
+            skippedItems.push({ code: `L${payItem.id}`, type: 'payroll', employeeName: payItem.employee?.fullName, reason: 'Đã được xử lý bởi giao dịch đồng thời khác' });
+          }
+        }
+      });
+
+      for (const reqItem of updatedAdvances) {
         const formattedAmt = formatVnd(reqItem.amount);
         const msg = `Ting ting! Kế toán đã chuyển khoản giải ngân ${formattedAmt} cho Tạm ứng Tháng ${reqItem.periodMonth}/${reqItem.periodYear}.`;
 
@@ -259,13 +292,7 @@ class SepayController {
         });
       }
 
-      for (const payItem of validPayrolls) {
-        await payItem.update({
-          status: 'Paid',
-          paymentDate: now,
-          transactionRef: txRef
-        });
-
+      for (const payItem of updatedPayrolls) {
         const formattedNet = formatVnd(payItem.netSalary);
         const msg = `Ting ting! Kế toán đã chuyển khoản Lương Tháng ${payItem.periodMonth}/${payItem.periodYear} (${formattedNet}). Mã GD: ${txRef}.`;
 

@@ -54,7 +54,7 @@ export function PolicyManagement() {
   });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const backendBase = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
+  const backendBase = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
 
   const userRole = user?.role ? user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
   const userRoles = (user?.roles || []).map((r: any) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));

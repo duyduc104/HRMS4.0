@@ -17,6 +17,7 @@ export function AdvanceRequest() {
   const [modalOpen, setModalOpen] = useState(false);
   const [simulateModalOpen, setSimulateModalOpen] = useState(false);
   const [simulateRequest, setSimulateRequest] = useState<any>(null);
+  const [sepaySandboxMode, setSepaySandboxMode] = useState(false);
   const [filterDate, setFilterDate] = useState('');
   
   const [amount, setAmount] = useState('');
@@ -46,14 +47,19 @@ export function AdvanceRequest() {
 
   useEffect(() => {
     fetchRequests();
+    api
+      .get('/sepay/mode')
+      .then((res) => setSepaySandboxMode(Boolean(res.data?.sandboxMode)))
+      .catch(() => setSepaySandboxMode(false));
   }, []);
 
   useEffect(() => {
     if (!token) return;
-    const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace('/api', '') : 'http://localhost:5000';
+    const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
     const socket = io(backendUrl, { auth: { token } });
     socket.on('advance_payment_success', (data: any) => {
       toast.success('Giải ngân thành công', data.message);
+      setSimulateModalOpen(false);
       fetchRequests();
     });
     return () => { socket.disconnect(); };
@@ -259,7 +265,9 @@ export function AdvanceRequest() {
               <div className="font-bold text-base flex items-center gap-2">
                 <span className="w-5 h-5 flex items-center justify-center border-2 border-white rounded-full font-bold text-xs">$</span>
                 <span>Cổng Thanh Toán SePay</span>
-                <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
+                {sepaySandboxMode && (
+                  <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded">Sandbox</span>
+                )}
               </div>
               <button
                 type="button"
@@ -279,12 +287,23 @@ export function AdvanceRequest() {
                 const rawName = simulateRequest.employee?.salaryInfo?.bankName || simulateRequest.employee?.onboarding?.bankName;
                 const rawAcc = simulateRequest.employee?.salaryInfo?.bankAccount || simulateRequest.employee?.onboarding?.bankAccountNumber;
                 const isDemoBank = !rawName || !rawAcc;
+
+                if (isDemoBank && !sepaySandboxMode) {
+                  return (
+                    <div className="w-full bg-red-50 px-4 py-3 border border-red-200 rounded-lg text-center mb-4 text-red-700 text-xs leading-relaxed">
+                      <strong>Nhân viên chưa khai báo tài khoản ngân hàng.</strong>
+                      <br />
+                      Vui lòng cập nhật tên ngân hàng &amp; số tài khoản thật trước khi tạo mã VietQR giải ngân.
+                    </div>
+                  );
+                }
+
                 const bName = rawName || 'MBBank';
                 const bAcc = rawAcc || '0000123456789';
 
                 return (
                   <>
-                    {isDemoBank && (
+                    {isDemoBank && sepaySandboxMode && (
                       <div className="w-full bg-amber-50 px-3 py-2 border border-amber-200 rounded-lg text-center mb-3 text-amber-800 text-xs">
                         Nhân viên chưa khai báo STK — dùng <strong>STK Demo Sandbox ({bName})</strong> để hiển thị VietQR mẫu.
                       </div>
@@ -315,32 +334,46 @@ export function AdvanceRequest() {
                 );
               })()}
 
-              {/* Simulation Actions */}
-              <div className="w-full space-y-2 mt-2">
-                <div className="text-xs text-center text-gray-400 mb-3 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
-                <Button 
-                  className="w-full bg-green-600 hover:bg-green-700 text-white shadow-sm" 
-                  onClick={handleSimulateSepay} 
-                >
-                  <Check className="w-4 h-4 mr-2" /> Thanh toán Thành công
-                </Button>
-                <Button 
-                  className="w-full bg-red-600 hover:bg-red-700 text-white shadow-sm" 
-                  onClick={() => {
-                    import('../../stores/useToastStore').then(({ toast }) => toast.error('Lỗi giao dịch', 'Mô phỏng ngân hàng từ chối thanh toán.'));
-                    setSimulateModalOpen(false);
-                  }}
-                >
-                  <X className="w-4 h-4 mr-2" /> Lỗi giao dịch
-                </Button>
-                <Button 
-                  className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-300"
-                  variant="ghost" 
-                  onClick={() => setSimulateModalOpen(false)}
-                >
-                  Hủy bỏ
-                </Button>
-              </div>
+              {sepaySandboxMode ? (
+                <div className="w-full space-y-2 mt-2">
+                  <div className="text-xs text-center text-gray-400 mb-3 font-semibold uppercase tracking-wider">Thao tác Mô phỏng</div>
+                  <Button 
+                    className="w-full bg-green-600 hover:bg-green-700 text-white shadow-sm" 
+                    onClick={handleSimulateSepay} 
+                  >
+                    <Check className="w-4 h-4 mr-2" /> Thanh toán Thành công
+                  </Button>
+                  <Button 
+                    className="w-full bg-red-600 hover:bg-red-700 text-white shadow-sm" 
+                    onClick={() => {
+                      toast.error('Lỗi giao dịch', 'Mô phỏng ngân hàng từ chối thanh toán.');
+                      setSimulateModalOpen(false);
+                    }}
+                  >
+                    <X className="w-4 h-4 mr-2" /> Lỗi giao dịch
+                  </Button>
+                  <Button 
+                    className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-300"
+                    variant="ghost" 
+                    onClick={() => setSimulateModalOpen(false)}
+                  >
+                    Hủy bỏ
+                  </Button>
+                </div>
+              ) : (
+                <div className="w-full space-y-3 mt-1">
+                  <div className="text-xs text-center text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+                    Quét mã VietQR bằng app ngân hàng — hệ thống sẽ tự động xác nhận qua SePay Webhook ngay khi chuyển khoản thành công.
+                  </div>
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setSimulateModalOpen(false)}
+                  >
+                    Đóng
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </div>,

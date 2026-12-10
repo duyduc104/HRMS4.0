@@ -159,7 +159,8 @@ exports.addLog = async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('new_access_log', logDataForSocket);
+      // Chỉ phát lịch sử truy cập web tới phòng quản trị (không phát toàn công ty tránh rò rỉ dữ liệu cá nhân)
+      io.to('admin_room').emit('new_access_log', logDataForSocket);
     }
     
     // === AI ANOMALY DETECTION & AUTO SECURITY VIOLATION (SQL + Redis Resilient) ===
@@ -292,8 +293,8 @@ exports.sendWarning = async (req, res) => {
     
     // Lưu cảnh báo vào bảng Notification (nếu có bảng này trong DB, nhưng hiện tại ta có thể bắn trực tiếp qua socket)
     const io = req.app.get('io');
-    if (io) {
-      io.to(employeeId).emit('security_warning', {
+    if (io && employeeId) {
+      io.to(String(employeeId)).emit('security_warning', {
         title: 'CẢNH BÁO BẢO MẬT',
         message: message || 'Bạn đã vi phạm quy định bảo mật của công ty (Mở Ẩn danh hoặc vào trang bị cấm). Vui lòng tuân thủ quy định!',
         timestamp: new Date()

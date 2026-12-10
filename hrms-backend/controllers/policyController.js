@@ -11,6 +11,38 @@ if (apiKey) {
   ai = new GoogleGenAI({ apiKey });
 }
 
+// Phát thông báo chính sách theo đúng targetRoles (chỉ broadcast toàn cục khi targetRoles chứa "ALL")
+async function emitPolicyAnnouncement(io, fullPolicy) {
+  if (!io || !fullPolicy) return;
+  const payload = {
+    policy: fullPolicy,
+    message: `📢 THÔNG BÁO MỚI: ${fullPolicy.title}`
+  };
+  let targetRoles = fullPolicy.targetRoles;
+  if (typeof targetRoles === 'string') {
+    try { targetRoles = JSON.parse(targetRoles); } catch { targetRoles = ['ALL']; }
+  }
+  if (!Array.isArray(targetRoles) || targetRoles.length === 0 || targetRoles.includes('ALL')) {
+    io.emit('new_policy_announcement', payload);
+    return;
+  }
+  const normalizedTargets = targetRoles.map(r => String(r).toLowerCase());
+  const employees = await Employee.findAll({
+    where: { isDeleted: false },
+    attributes: ['id'],
+    include: [{ model: Role, as: 'roles', attributes: ['name'] }]
+  });
+  io.to('admin_room').emit('new_policy_announcement', payload);
+  for (const emp of employees) {
+    const empRoles = (emp.roles || []).map(r => String(r.name || '').toLowerCase());
+    if (empRoles.includes('admin') || empRoles.some(r => normalizedTargets.includes(r))) {
+      io.to(String(emp.id)).emit('new_policy_announcement', payload);
+    }
+  }
+}
+
+exports.emitPolicyAnnouncement = emitPolicyAnnouncement;
+
 // Ham nay dung de kiem tra xem mot nhan vien co quyen xem chinh sach/quy dinh nay hay khong dua tren targetRoles
 function userCanAccessPolicy(policy, userRole, userRoles = []) {
   if (userRole === 'admin' || userRoles.includes('admin')) return true;
@@ -110,14 +142,11 @@ exports.createPolicy = async (req, res) => {
       ]
     });
 
-    // Nếu phát hành ngay -> Gửi thông báo Socket.io & Email
+    // Nếu phát hành ngay -> Gửi thông báo Socket.io (đúng nhóm targetRoles) & Email
     if (status === 'PUBLISHED') {
       const io = req.app.get('io');
       if (io) {
-        io.emit('new_policy_announcement', {
-          policy: fullPolicy,
-          message: `📢 THÔNG BÁO MỚI: ${fullPolicy.title}`
-        });
+        emitPolicyAnnouncement(io, fullPolicy).catch(console.error);
       }
 
       // Gửi Email thông báo bất đồng bộ
@@ -169,14 +198,11 @@ exports.updatePolicy = async (req, res) => {
       ]
     });
 
-    // Nếu vừa mới chuyển sang PUBLISHED -> Bắn Socket & Email
+    // Nếu vừa mới chuyển sang PUBLISHED -> Bắn Socket (đúng nhóm targetRoles) & Email
     if (previousStatus !== 'PUBLISHED' && fullPolicy.status === 'PUBLISHED') {
       const io = req.app.get('io');
       if (io) {
-        io.emit('new_policy_announcement', {
-          policy: fullPolicy,
-          message: `📢 THÔNG BÁO MỚI: ${fullPolicy.title}`
-        });
+        emitPolicyAnnouncement(io, fullPolicy).catch(console.error);
       }
       exports.sendPolicyNotificationEmails(fullPolicy).catch(console.error);
     }

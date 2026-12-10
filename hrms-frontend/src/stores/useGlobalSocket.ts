@@ -89,10 +89,10 @@ export function useGlobalSocket() {
   useEffect(() => {
     if (!token) return;
 
-    // Kết nối tới backend theo cấu hình môi trường hoặc fallback port 5000
+    // Kết nối tới backend theo cấu hình môi trường hoặc tự động theo origin hiện tại (chạy được cả local Vite proxy lẫn production HTTPS)
     const backendUrl = import.meta.env.VITE_API_URL
-      ? import.meta.env.VITE_API_URL.replace('/api', '')
-      : 'http://localhost:5000';
+      ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '')
+      : window.location.origin;
     const socket = io(backendUrl, {
       auth: { token },
       extraHeaders: { 'ngrok-skip-browser-warning': 'true' },

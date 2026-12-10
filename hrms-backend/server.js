@@ -227,13 +227,23 @@ const startServer = async () => {
               const { to, subject, body, attachments } = event.payload || {};
               if (to && subject && body) {
                 
+                // Bảo vệ lớp 2: chỉ cho phép gửi tệp đính kèm nằm trong thư mục public/uploads/attachments
+                const attachRoot = path.resolve(__dirname, 'public/uploads/attachments');
+                const safeAttachments = Array.isArray(attachments)
+                  ? attachments.filter((att) => {
+                      if (!att || typeof att.path !== 'string') return false;
+                      const resolved = path.resolve(att.path);
+                      return resolved.startsWith(attachRoot + path.sep);
+                    })
+                  : [];
+
                 // Process sending email with attachments
                 await transporter.sendMail({
                   from: '"HRMS System" <admin@hrms.com>',
                   to,
                   subject,
                   html: body,
-                  attachments: attachments || [] // array of objects: { filename, path }
+                  attachments: safeAttachments // array of objects: { filename, path }
                 });
                 
                 console.log("[Cron] Successfully sent scheduled email: " + event.id);
@@ -255,12 +265,14 @@ const startServer = async () => {
                     });
                   });
                   // Đồng thời báo cho người tạo
-                  ioInstance.to(event.creatorId.toString()).emit('new_notification', {
-                    title: 'Hệ thống đã gửi: ' + event.title,
-                    message: `Đã gửi lúc ${new Date().toLocaleString('vi-VN')}`,
-                    type: 'SYSTEM',
-                    link: '/events'
-                  });
+                  if (event.creatorId) {
+                    ioInstance.to(event.creatorId.toString()).emit('new_notification', {
+                      title: 'Hệ thống đã gửi: ' + event.title,
+                      message: `Đã gửi lúc ${new Date().toLocaleString('vi-VN')}`,
+                      type: 'SYSTEM',
+                      link: '/events'
+                    });
+                  }
                 }
               } else {
                 await ScheduledEvent.update({ status: 'FAILED' }, { where: { id: event.id } });
@@ -289,12 +301,11 @@ const startServer = async () => {
               await policy.update({ status: 'PUBLISHED' });
               console.log(`[Cron Policy] ✅ Đã tự động phát hành chính sách theo lịch: "${policy.title}"`);
 
-              // 1. Phát sự kiện Socket Realtime
+              // 1. Phát sự kiện Socket Realtime theo đúng nhóm targetRoles
               const ioInstance = app.get('io');
               if (ioInstance) {
-                ioInstance.emit('new_policy_announcement', {
-                  policy,
-                  message: `📢 THÔNG BÁO CHÍNH SÁCH MỚI: ${policy.title}`
+                policyController.emitPolicyAnnouncement(ioInstance, policy).catch(err => {
+                  console.error(`[Cron Policy Socket Error] ${policy.title}:`, err);
                 });
               }
 
