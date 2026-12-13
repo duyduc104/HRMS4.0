@@ -84,6 +84,12 @@ const Payroll = sequelize.define('Payroll', {
 }, {
   tableName: 'Payrolls',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_payroll_emp_period',
+      fields: ['employeeId', 'periodYear', 'periodMonth'],
+    },
+  ],
 });
 
 module.exports = Payroll;

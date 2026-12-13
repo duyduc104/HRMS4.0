@@ -148,7 +148,7 @@ class PasswordLoginStrategy extends AuthStrategy {
  */
 class FaceIDLoginStrategy extends AuthStrategy {
   validateInput({ faceVector }) {
-    if (!faceVector || !Array.isArray(faceVector) || faceVector.length === 0) {
+    if (!FaceVectorService.isValidVector(faceVector)) {
       throw { status: 400, message: 'Dữ liệu khuôn mặt không hợp lệ' };
     }
   }
@@ -189,8 +189,8 @@ class FaceIDLoginStrategy extends AuthStrategy {
       };
     }
 
-    // Đối chiếu vector khuôn mặt (ngưỡng 0.60)
-    const isMatch = FaceVectorService.compareFace(faceVector, storedVector, 0.6);
+    // Đối chiếu vector khuôn mặt theo ngưỡng mặc định (0.45 hoặc FACE_MATCH_THRESHOLD)
+    const isMatch = FaceVectorService.compareFace(faceVector, storedVector);
     if (!isMatch) {
       throw { status: 401, message: 'Khuôn mặt không khớp' };
     }

@@ -38,7 +38,13 @@ const SecurityViolation = sequelize.define('SecurityViolation', {
   }
 }, {
   timestamps: true,
-  tableName: 'security_violations'
+  tableName: 'security_violations',
+  indexes: [
+    {
+      name: 'idx_sec_violation_status',
+      fields: ['status', 'blockedCount'],
+    },
+  ],
 });
 
 module.exports = SecurityViolation;

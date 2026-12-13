@@ -47,6 +47,16 @@ const Attendance = sequelize.define('Attendance', {
 }, {
   tableName: 'Attendances',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_att_date_status',
+      fields: ['date', 'status'],
+    },
+    {
+      name: 'idx_att_emp_date',
+      fields: ['employeeId', 'date'],
+    },
+  ],
 });
 
 module.exports = Attendance;

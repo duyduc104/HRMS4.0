@@ -70,6 +70,12 @@ const Leave = sequelize.define('Leave', {
 }, {
   tableName: 'Leaves',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_leave_status_dates',
+      fields: ['status', 'startDate', 'endDate'],
+    },
+  ],
 });
 
 module.exports = Leave;

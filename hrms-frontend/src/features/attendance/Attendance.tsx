@@ -24,12 +24,18 @@ import {
   ArrowRight,
   ArrowUp,
   Smile,
+  Eye,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button/Button';
 import { Badge } from '../../components/ui/Badge/Badge';
 import { Table } from '../../components/ui/Table/Table';
 import { toast } from '../../stores/useToastStore';
-import { useFaceRecognition, type LivenessChallenge } from '../../hooks/useFaceRecognition';
+import {
+  useFaceRecognition,
+  createLivenessSequence,
+  LIVENESS_INSTRUCTIONS,
+  type LivenessChallenge,
+} from '../../hooks/useFaceRecognition';
 import { attendanceServices } from '../../services/attendance';
 import api from '../../services/api';
 import { AttendanceCalendar } from './AttendanceCalendar';
@@ -354,31 +360,25 @@ export function Attendance() {
         return;
       }
 
-      // Bước 2: Thử thách người thật (Dynamic Challenge)
-      const challenges: LivenessChallenge[] = ['turn_left', 'turn_right', 'look_up', 'smile'];
-      const randomChallenge = challenges[Math.floor(Math.random() * challenges.length)];
-      setLivenessStatus(randomChallenge);
+      // Bước 2: Thử thách người thật 2 bước (Xoay đầu + Biến đổi cơ mặt) chống ảnh tĩnh 2D
+      const challengeSequence = createLivenessSequence();
+      for (let idx = 0; idx < challengeSequence.length; idx++) {
+        const challenge = challengeSequence[idx];
+        setLivenessStatus(challenge);
+        toast.info(
+          `Xác thực ${idx + 1}/${challengeSequence.length}: ${LIVENESS_INSTRUCTIONS[challenge]}`,
+          { duration: 5000 }
+        );
 
-      const getChallengeInstruction = (c: LivenessChallenge) => {
-        if (c === 'turn_left') return 'Hãy quay mặt sang TRÁI';
-        if (c === 'turn_right') return 'Hãy quay mặt sang PHẢI';
-        if (c === 'look_up') return 'Hãy ngước mặt lên TRÊN';
-        return 'Hãy MỈM CƯỜI thật tươi';
-      };
-
-      toast.info(
-        `Nhận diện thành công. ${getChallengeInstruction(randomChallenge)} để hoàn tất.`,
-        { duration: 5000 }
-      );
-
-      const isLivenessPassed = await verifyLivenessDynamic(randomChallenge, 15000);
-      setLivenessStatus('idle');
-
-      if (!isLivenessPassed) {
-        toast.error('Không vượt qua thử thách người thật. Chấm công thất bại.');
-        setIsProcessing(false);
-        return;
+        const passed = await verifyLivenessDynamic(challenge, 12000);
+        if (!passed) {
+          setLivenessStatus('idle');
+          toast.error('Không vượt qua xác thực người thật. Chấm công thất bại.');
+          setIsProcessing(false);
+          return;
+        }
       }
+      setLivenessStatus('idle');
 
       // Bước 3: Hoàn thành chấm công
       if (scanMode === 'checkin') {
@@ -470,11 +470,11 @@ export function Attendance() {
               {livenessStatus === 'turn_left' && <ArrowLeft className="w-4 h-4" />}
               {livenessStatus === 'turn_right' && <ArrowRight className="w-4 h-4" />}
               {livenessStatus === 'look_up' && <ArrowUp className="w-4 h-4" />}
-              {livenessStatus === 'smile' && <Smile className="w-4 h-4" />}
-              {livenessStatus === 'turn_left' && 'Vui lòng quay mặt sang TRÁI'}
-              {livenessStatus === 'turn_right' && 'Vui lòng quay mặt sang PHẢI'}
-              {livenessStatus === 'look_up' && 'Vui lòng ngước mặt lên TRÊN'}
-              {livenessStatus === 'smile' && 'Vui lòng MỈM CƯỜI thật tươi'}
+              {livenessStatus === 'blink' && <Eye className="w-4 h-4" />}
+              {(livenessStatus === 'smile' || livenessStatus === 'open_mouth') && (
+                <Smile className="w-4 h-4" />
+              )}
+              {LIVENESS_INSTRUCTIONS[livenessStatus]}
             </p>
           </div>
         ) : (

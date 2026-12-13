@@ -6,7 +6,7 @@
  * Mục đích:
  * - Cung cấp một giao diện đơn giản, thống nhất (Unified Interface) cho quy trình
  *   Chấm công (Attendance), vốn tích hợp rất nhiều hệ thống con (Subsystems) phức tạp:
- *   1. FaceBiometricSubsystem: Giải mã AES-256 vector gốc, so khớp cosine Face ID (0.60), cấp verifyToken 2 phút.
+ *   1. FaceBiometricSubsystem: Giải mã AES-256 vector gốc, so khớp Euclidean Face ID (mặc định 0.45 / FACE_MATCH_THRESHOLD), cấp verifyToken 2 phút.
  *   2. GeofenceSubsystem: Định vị GPS, tính khoảng cách Haversine tới toạ độ văn phòng, kiểm tra bán kính cho phép.
  *   3. ExtensionMonitorSubsystem: Giám sát Heartbeat của Chrome Extension lọc web (ngưỡng 5 phút).
  *   4. AttendancePersistenceSubsystem: Truy vấn & lưu trữ trạng thái chấm công vào/ra (Late/Present).
@@ -44,7 +44,7 @@ class FaceBiometricSubsystem {
    * So khớp vector khuôn mặt và cấp verifyToken tạm thời
    */
   static async verifyFace(userId, faceVector) {
-    if (!faceVector || !Array.isArray(faceVector) || faceVector.length === 0) {
+    if (!FaceVectorService.isValidVector(faceVector)) {
       throw { status: 400, message: 'Dữ liệu khuôn mặt không hợp lệ' };
     }
 
@@ -65,8 +65,8 @@ class FaceBiometricSubsystem {
       throw { status: 500, message: 'Dữ liệu khuôn mặt bị hỏng' };
     }
 
-    // Ngưỡng 0.60 theo quy định
-    const isMatch = FaceVectorService.compareFace(faceVector, storedVector, 0.60);
+    // So khớp theo ngưỡng mặc định của FaceVectorService (0.45 hoặc FACE_MATCH_THRESHOLD)
+    const isMatch = FaceVectorService.compareFace(faceVector, storedVector);
     if (!isMatch) {
       throw { status: 401, message: 'Khuôn mặt không khớp!' };
     }

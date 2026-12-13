@@ -119,9 +119,17 @@ class AuthController {
       res.status(500).json({ message: 'Loi server khi tao tai khoan' });
     }
   }
-  // Ham nay dung de dang xuat khoi he thong
+  // Ham nay dung de dang xuat khoi he thong (thu hoi JWT token vao Redis blacklist)
   static async logout(req, res) {
-    res.status(200).json({ message: 'Đăng xuất thành công' });
+    try {
+      const authHeader = req.headers.authorization;
+      const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+      await AuthService.logout(token, req.user?.tokenExp || null);
+      return res.status(200).json({ message: 'Đăng xuất thành công' });
+    } catch (error) {
+      console.error('[logout] Error:', error);
+      return res.status(500).json({ message: 'Lỗi server khi đăng xuất' });
+    }
   }
 
   // Ham nay dung de tao va gui ma OTP xac nhan khi nguoi dung yeu cau doi mat khau

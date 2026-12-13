@@ -25,7 +25,12 @@ import { Input } from '../../components/ui/Input/Input';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { toast } from '../../stores/useToastStore';
 import { authServices } from '../../services/auth';
-import { useFaceRecognition, type LivenessChallenge } from '../../hooks/useFaceRecognition';
+import {
+  useFaceRecognition,
+  createLivenessSequence,
+  LIVENESS_INSTRUCTIONS,
+  type LivenessChallenge,
+} from '../../hooks/useFaceRecognition';
 import { isExtensionActive } from '../../utils/checkExtension';
 
 export function Login() {
@@ -116,29 +121,25 @@ export function Login() {
 
     setIsLoading(true);
 
-    const challenges: LivenessChallenge[] = ['turn_left', 'turn_right', 'look_up', 'smile'];
-    const randomChallenge = challenges[Math.floor(Math.random() * challenges.length)];
-    setLivenessStatus(randomChallenge);
+    // Chạy chuỗi 2 thử thách liên tiếp (Xoay đầu + Biến đổi cơ mặt) để chặn ảnh tĩnh 2D
+    const challengeSequence = createLivenessSequence();
+    for (let idx = 0; idx < challengeSequence.length; idx++) {
+      const challenge = challengeSequence[idx];
+      setLivenessStatus(challenge);
+      toast.info(
+        `Bước ${idx + 1}/${challengeSequence.length}: ${LIVENESS_INSTRUCTIONS[challenge]}`,
+        { duration: 5000 }
+      );
 
-    const getChallengeInstruction = (c: LivenessChallenge) => {
-      if (c === 'turn_left') return 'Hãy quay mặt sang TRÁI';
-      if (c === 'turn_right') return 'Hãy quay mặt sang PHẢI';
-      if (c === 'look_up') return 'Hãy ngước mặt lên TRÊN';
-      return 'Hãy MỈM CƯỜI thật tươi';
-    };
-
-    toast.info(`Bắt đầu. ${getChallengeInstruction(randomChallenge)} để tiếp tục.`, {
-      duration: 5000,
-    });
-
-    const isLivenessPassed = await verifyLivenessDynamic(randomChallenge, 15000);
-    setLivenessStatus('idle');
-
-    if (!isLivenessPassed) {
-      toast.error('Không vượt qua thử thách người thật. Đăng nhập thất bại.');
-      setIsLoading(false);
-      return;
+      const passed = await verifyLivenessDynamic(challenge, 12000);
+      if (!passed) {
+        setLivenessStatus('idle');
+        toast.error('Không vượt qua xác thực người thật. Vui lòng dùng khuôn mặt thật trước camera.');
+        setIsLoading(false);
+        return;
+      }
     }
+    setLivenessStatus('idle');
 
     const result = await extractFaceVector();
 
@@ -399,11 +400,11 @@ export function Login() {
                         {livenessStatus === 'turn_left' && <ArrowLeft className="w-4 h-4" />}
                         {livenessStatus === 'turn_right' && <ArrowRight className="w-4 h-4" />}
                         {livenessStatus === 'look_up' && <ArrowUp className="w-4 h-4" />}
-                        {livenessStatus === 'smile' && <Smile className="w-4 h-4" />}
-                        {livenessStatus === 'turn_left' && 'Vui lòng quay mặt sang TRÁI'}
-                        {livenessStatus === 'turn_right' && 'Vui lòng quay mặt sang PHẢI'}
-                        {livenessStatus === 'look_up' && 'Vui lòng ngước mặt lên TRÊN'}
-                        {livenessStatus === 'smile' && 'Vui lòng MỈM CƯỜI thật tươi'}
+                        {livenessStatus === 'blink' && <Eye className="w-4 h-4" />}
+                        {(livenessStatus === 'smile' || livenessStatus === 'open_mouth') && (
+                          <Smile className="w-4 h-4" />
+                        )}
+                        {LIVENESS_INSTRUCTIONS[livenessStatus]}
                       </p>
                     </div>
                   ) : (

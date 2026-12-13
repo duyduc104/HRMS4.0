@@ -59,6 +59,24 @@ const AdvanceRequest = sequelize.define('AdvanceRequest', {
 }, {
   tableName: 'AdvanceRequests',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_adv_emp_period_status',
+      fields: ['employeeId', 'periodYear', 'periodMonth', 'status'],
+    },
+    {
+      name: 'idx_adv_emp_created',
+      fields: ['employeeId', 'createdAt'],
+    },
+    {
+      name: 'idx_adv_period_created',
+      fields: ['periodYear', 'periodMonth', 'createdAt'],
+    },
+    {
+      name: 'idx_adv_status_created',
+      fields: ['status', 'createdAt'],
+    },
+  ],
 });
 
 module.exports = AdvanceRequest;
