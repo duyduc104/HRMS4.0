@@ -37,7 +37,21 @@ const Message = sequelize.define('Message', {
   }
 }, {
   tableName: 'messages',
-  timestamps: true // adds createdAt, updatedAt
+  timestamps: true, // adds createdAt, updatedAt
+  indexes: [
+    {
+      name: 'idx_msg_sender_receiver_created',
+      fields: ['senderId', 'receiverId', 'createdAt'],
+    },
+    {
+      name: 'idx_msg_receiver_sender_created',
+      fields: ['receiverId', 'senderId', 'createdAt'],
+    },
+    {
+      name: 'idx_msg_reply_to',
+      fields: ['replyToId'],
+    },
+  ],
 });
 
 module.exports = Message;

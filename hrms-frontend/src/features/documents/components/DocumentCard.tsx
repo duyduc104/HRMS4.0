@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Document } from '../api/documentApi';
-import { FileText, FileImage, FileCode, File, Eye, Clock, Shield, Globe, Trash2, Bot, Check } from 'lucide-react';
+import { FileText, FileImage, FileCode, File, Clock, Shield, Globe, Trash2, Bot, Check } from 'lucide-react';
 import { useAuthStore } from '../../../stores/useAuthStore';
 
 
@@ -120,10 +120,10 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
           )}
         </div>
         <div className="flex items-center text-xs text-gray-500 space-x-4">
-          <span className="flex items-center space-x-1" title="Lượt xem">
+          {/* <span className="flex items-center space-x-1" title="Lượt xem">
             <Eye className="w-3.5 h-3.5" />
             <span>{document.viewCount} lượt xem</span>
-          </span>
+          </span> */}
           <span className="flex items-center space-x-1" title="Ngày gửi">
             <Clock className="w-3.5 h-3.5" />
             <span>{new Date(document.createdAt).toLocaleDateString('vi-VN')}</span>

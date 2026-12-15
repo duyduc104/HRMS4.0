@@ -22,6 +22,12 @@ const Department = sequelize.define('Department', {
 }, {
   tableName: 'Departments',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_dept_deleted_created',
+      fields: ['isDeleted', 'createdAt'],
+    },
+  ],
 });
 
 module.exports = Department;

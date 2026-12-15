@@ -26,6 +26,16 @@ const DocumentCategory = sequelize.define('DocumentCategory', {
 }, {
   tableName: 'DocumentCategories',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_doc_cat_parent',
+      fields: ['parentId'],
+    },
+    {
+      name: 'idx_doc_cat_order_created',
+      fields: ['order', 'createdAt'],
+    },
+  ],
 });
 
 module.exports = DocumentCategory;

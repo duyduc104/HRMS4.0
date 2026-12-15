@@ -176,7 +176,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({ docume
                   <span className="text-xs font-semibold uppercase tracking-wider">Văn bản được OCR bóc tách:</span>
                 </div>
                 <div className="prose dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 whitespace-pre-wrap text-sm bg-white dark:bg-gray-900 border dark:border-gray-700 p-6 rounded-lg shadow-sm">
-                  {document.content ? document.content : <span className="italic text-gray-400">Không có nội dung text nào được tìm thấy trong file này. Vui lòng tải xuống để xem.</span>}
+                  {((viewMutation.data?.id === document.id ? viewMutation.data?.content : undefined) || document.content) ? (
+                    (viewMutation.data?.id === document.id ? viewMutation.data?.content : undefined) || document.content
+                  ) : viewMutation.isPending ? (
+                    <span className="italic text-gray-400">Đang tải nội dung văn bản bóc tách...</span>
+                  ) : (
+                    <span className="italic text-gray-400">Không có nội dung text nào được tìm thấy trong file này. Vui lòng tải xuống để xem.</span>
+                  )}
                 </div>
               </div>
             )}

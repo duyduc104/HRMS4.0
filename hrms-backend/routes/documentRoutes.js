@@ -44,8 +44,8 @@ router.post('/ask-ai-multi', documentController.askAIMultiDocuments);
 // Lấy danh sách tài liệu & Tìm kiếm (phân quyền tại tầng SQL)
 router.get('/', documentController.getDocuments);
 
-// Upload tài liệu mới — chỉ Admin, HR Manager, Department Manager được đăng tải
-router.post('/', roleMiddleware('admin', 'hr_manager', 'department_manager'), upload.single('file'), documentController.createDocument);
+// Upload tài liệu mới — mọi nhân viên đã đăng nhập đều được đăng tải
+router.post('/', upload.single('file'), documentController.createDocument);
 
 // Tải file tài liệu an toàn (có kiểm tra quyền)
 router.get('/:id/download', documentController.downloadDocument);

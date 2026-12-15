@@ -107,6 +107,20 @@ const Document = sequelize.define('Document', {
 }, {
   tableName: 'Documents',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_doc_status_visibility_created',
+      fields: ['status', 'visibility', 'createdAt'],
+    },
+    {
+      name: 'idx_doc_category_created',
+      fields: ['categoryId', 'createdAt'],
+    },
+    {
+      name: 'idx_doc_sender_created',
+      fields: ['senderId', 'createdAt'],
+    },
+  ],
 });
 
 module.exports = Document;

@@ -1,8 +1,9 @@
-const { Document, Employee } = require('../models');
+const { Document, DocumentCategory, Employee } = require('../models');
 const { Op } = require('sequelize');
 const elasticService = require('../services/elasticService');
 const elasticQueueService = require('../services/elasticQueueService');
 const docAISessionService = require('../services/docAISessionService');
+const redisClient = require('../config/redisClient');
 const { GoogleGenAI } = require('@google/genai');
 const pdfParse = require('pdf-parse');
 const mammoth = require('mammoth');
@@ -18,73 +19,135 @@ if (apiKey) {
   ai = new GoogleGenAI({ apiKey });
 }
 
-// Ham nay dung de phan giai duong dan vat ly an toan cua file tai lieu tren he thong
-// Giai thich code khong thuan: Ho tro ca thu muc bao mat moi (storage/documents) va thu muc tuong thich cu (public/uploads)
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_VISIBILITIES = new Set(['PUBLIC', 'PRIVATE']);
+const VALID_STATUSES = new Set(['DRAFT', 'SCHEDULED', 'PUBLISHED']);
+const SAFE_INLINE_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'text/plain'
+]);
+
+const STORAGE_DOCUMENTS_DIR = path.resolve(__dirname, '../storage/documents');
+const PUBLIC_UPLOADS_DIR = path.resolve(__dirname, '../public/uploads');
+
+const MAX_TITLE_LENGTH = 255;
+const MAX_KEYWORD_LENGTH = 200;
+const MAX_PAGE_LIMIT = 100;
+const UNPAGINATED_SAFETY_LIMIT = 200;
+const MAX_MULTI_DOC_COUNT = 4;
+const MAX_CHARS_PER_DOC = 60000;
+const MAX_QUESTION_LENGTH = 2000;
+const MAX_AI_HISTORY_ITEMS = 20;
+const MAX_HISTORY_MSG_CHARS = 2000;
+const AI_RATE_LIMIT_MAX = 15;
+const AI_RATE_LIMIT_WINDOW_SEC = 60;
+const LIST_EXCLUDED_ATTRIBUTES = ['content', 'contentUnaccented'];
+
+const isValidUuid = (value) => typeof value === 'string' && UUID_REGEX.test(value.trim());
+
+const isPathInsideDir = (targetPath, allowedDir) => {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedDir = path.resolve(allowedDir);
+  return resolvedTarget.startsWith(resolvedDir + path.sep);
+};
+
+// Phân giải đường dẫn vật lý an toàn (chặn Path Traversal, chỉ cho phép nằm trong storage/documents hoặc public/uploads)
 function resolveDocumentFilePath(doc) {
-  const path = require('path');
-  const fs = require('fs');
   if (!doc || !doc.fileUrl) return null;
 
-  const fileName = path.basename(doc.fileUrl);
+  const fileName = path.basename(String(doc.fileUrl));
+  if (!fileName || fileName === '.' || fileName === '..') return null;
 
   // 1. Kiểm tra trong storage/documents (Thư mục bảo mật)
-  const securePath = path.join(__dirname, '../storage/documents', fileName);
-  if (fs.existsSync(securePath)) return securePath;
+  const securePath = path.resolve(STORAGE_DOCUMENTS_DIR, fileName);
+  if (isPathInsideDir(securePath, STORAGE_DOCUMENTS_DIR) && fs.existsSync(securePath)) {
+    return securePath;
+  }
 
   // 2. Kiểm tra trong public/uploads (File cũ tương thích ngược)
-  const publicPath = path.join(__dirname, '../public/uploads', fileName);
-  if (fs.existsSync(publicPath)) return publicPath;
-
-  // 3. Fallback đường dẫn tương đối
-  const directPath = path.join(__dirname, '..', doc.fileUrl);
-  if (fs.existsSync(directPath)) return directPath;
+  const publicPath = path.resolve(PUBLIC_UPLOADS_DIR, fileName);
+  if (isPathInsideDir(publicPath, PUBLIC_UPLOADS_DIR) && fs.existsSync(publicPath)) {
+    return publicPath;
+  }
 
   return null;
 }
 
-// Ham nay dung de kiem tra quyen truy cap tai lieu cua nguoi dung
-// Giai thich code khong thuan:
-// - Tai lieu PUBLIC hoac nguoi dung la Admin hoac la nguoi gui (senderId) thi co toan quyen truy cap
-// - Kiem tra quyen phan lop chi tiet dua tren danh sach targetEmployees, targetRoles va targetDepartments
+// Kiểm tra quyền truy cập tài liệu của người dùng
 function userCanAccessDocument(doc, user) {
-  if (!doc) return false;
-  
+  if (!doc || !user) return false;
+
   const userRole = user.role ? user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
-  const userRoles = (user.roles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+  const userRoles = (user.roles || []).map((r) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
   const allUserRoles = [userRole, ...userRoles];
   const userDept = user.department ? user.department.toLowerCase().trim() : '';
   const userId = user.id ? user.id.toString() : '';
 
   if (allUserRoles.includes('admin')) return true;
-  if (doc.senderId && doc.senderId.toString() === userId) return true; // Sender can always access
+  if (doc.senderId && doc.senderId.toString() === userId) return true;
 
   // Tài liệu chưa công bố (DRAFT / SCHEDULED) chỉ Admin hoặc người tạo mới được xem
   if (doc.status && doc.status !== 'PUBLISHED') return false;
   if (doc.visibility === 'PUBLIC') return true;
 
-  const targetRoles = (doc.targetRoles || []).map(r => (typeof r === 'string' ? r : '').toLowerCase().replace(/\s+/g, '_'));
-  const targetDepartments = (doc.targetDepartments || []).map(d => (typeof d === 'string' ? d : '').toLowerCase().trim());
-  const targetEmployees = (doc.targetEmployees || []).map(e => (typeof e === 'object' && e ? e.id : e).toString());
+  const targetRoles = (doc.targetRoles || []).map((r) => (typeof r === 'string' ? r : '').toLowerCase().replace(/\s+/g, '_'));
+  const targetDepartments = (doc.targetDepartments || []).map((d) => (typeof d === 'string' ? d : '').toLowerCase().trim());
+  const targetEmployees = (doc.targetEmployees || []).map((e) => (typeof e === 'object' && e ? e.id : e).toString());
 
   if (targetEmployees.includes(userId)) return true;
-  if (targetRoles.some(r => allUserRoles.includes(r))) return true;
-  if (userDept && targetDepartments.some(d => d === userDept)) return true;
+  if (targetRoles.some((r) => allUserRoles.includes(r))) return true;
+  if (userDept && targetDepartments.some((d) => d === userDept)) return true;
 
   return false;
 }
 
-// Ham nay dung de trich xuat van ban thuan tu buffer tep dinh kem (ho tro PDF, DOCX, XLSX, TXT)
-// Giai thich code khong thuan:
-// - pdf-parse: Trich xuat van ban tu file PDF
-// - mammoth: Bóc tach text thuan tu file Word DOCX
-// - exceljs: Duyet qua tung sheet va tung row de noi chuoi text tu file Excel
+// Rate limit theo user cho các endpoint hỏi đáp AI tài liệu
+async function checkDocAiRateLimit(userId) {
+  if (!redisClient?.isReady) return { allowed: true };
+  try {
+    const key = `ratelimit:doc_ai:${userId}`;
+    const count = await redisClient.incr(key);
+    if (count === 1) {
+      await redisClient.expire(key, AI_RATE_LIMIT_WINDOW_SEC);
+    }
+    if (count > AI_RATE_LIMIT_MAX) {
+      const ttl = await redisClient.ttl(key);
+      return { allowed: false, retryAfter: ttl > 0 ? ttl : AI_RATE_LIMIT_WINDOW_SEC };
+    }
+    return { allowed: true };
+  } catch (err) {
+    console.warn('[DocumentAI] Rate limit error:', err.message);
+    return { allowed: true };
+  }
+}
+
+function sanitizeClientHistory(history) {
+  if (!Array.isArray(history)) return [];
+  return history
+    .slice(-MAX_AI_HISTORY_ITEMS)
+    .filter((m) => m && (m.sender === 'user' || m.sender === 'ai' || m.role === 'user' || m.role === 'model'))
+    .map((m, idx) => ({
+      id: String(m.id || `hist-${idx}`),
+      sender: m.sender === 'user' || m.role === 'user' ? 'user' : 'ai',
+      text: String(m.text || m.content || '').slice(0, MAX_HISTORY_MSG_CHARS),
+      createdAt: new Date().toISOString()
+    }));
+}
+
+// Trích xuất văn bản thuần từ buffer tệp đính kèm (PDF, DOCX, XLSX, TXT)
 async function extractTextFromBuffer(buffer, mimeType, fileName) {
   let extractedText = '';
+  if (!buffer) return extractedText;
   try {
-    const isPDF = mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
-    const isDOCX = mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || fileName.toLowerCase().endsWith('.docx') || fileName.toLowerCase().endsWith('.doc');
-    const isEXCEL = mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || mimeType === 'application/vnd.ms-excel' || fileName.toLowerCase().endsWith('.xlsx') || fileName.toLowerCase().endsWith('.xls');
-    const isTXT = mimeType === 'text/plain' || fileName.toLowerCase().endsWith('.txt');
+    const lowerName = String(fileName || '').toLowerCase();
+    const isPDF = mimeType === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isDOCX = mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || lowerName.endsWith('.docx') || lowerName.endsWith('.doc');
+    const isEXCEL = mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || mimeType === 'application/vnd.ms-excel' || lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls');
+    const isTXT = mimeType === 'text/plain' || lowerName.endsWith('.txt');
 
     if (isPDF) {
       try {
@@ -95,7 +158,7 @@ async function extractTextFromBuffer(buffer, mimeType, fileName) {
       }
     } else if (isDOCX) {
       const result = await mammoth.extractRawText({ buffer });
-      extractedText = result.value;
+      extractedText = result.value || '';
     } else if (isEXCEL) {
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(buffer);
@@ -113,12 +176,9 @@ async function extractTextFromBuffer(buffer, mimeType, fileName) {
   return extractedText;
 }
 
-// Ham nay dung de tao moi mot tai lieu/cong van trong he thong
-// Giai thich code khong thuan:
-// - Luu file vat ly vao thu muc storage/documents
-// - Trich xuat noi dung text va text khong dau (contentUnaccented) de phuc vu tim kiem
-// - Tu dong dong bo chi muc tai lieu len Elasticsearch (elasticService.indexDocument)
+// Tạo mới tài liệu/công văn (có validate chặt & dọn file rác nếu ghi DB thất bại)
 exports.createDocument = async (req, res) => {
+  let writtenFilePath = null;
   try {
     const {
       title,
@@ -131,18 +191,51 @@ exports.createDocument = async (req, res) => {
       categoryId
     } = req.body;
 
-    if (!title || !String(title).trim()) {
+    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    if (!cleanTitle) {
       return res.status(400).json({ message: 'Vui lòng nhập tiêu đề tài liệu.' });
+    }
+    if (cleanTitle.length > MAX_TITLE_LENGTH) {
+      return res.status(400).json({ message: `Tiêu đề tài liệu không được vượt quá ${MAX_TITLE_LENGTH} ký tự.` });
     }
     if (!req.file) {
       return res.status(400).json({ message: 'Vui lòng upload một file tài liệu.' });
     }
 
+    const cleanVisibility = visibility ? String(visibility).trim().toUpperCase() : 'PUBLIC';
+    if (!VALID_VISIBILITIES.has(cleanVisibility)) {
+      return res.status(400).json({ message: 'Chế độ hiển thị (visibility) không hợp lệ.' });
+    }
+
+    const cleanStatus = status ? String(status).trim().toUpperCase() : 'PUBLISHED';
+    if (!VALID_STATUSES.has(cleanStatus)) {
+      return res.status(400).json({ message: 'Trạng thái tài liệu (status) không hợp lệ.' });
+    }
+
+    let cleanCategoryId = null;
+    if (categoryId !== undefined && categoryId !== null && categoryId !== '') {
+      if (!isValidUuid(categoryId)) {
+        return res.status(400).json({ message: 'Mã danh mục tài liệu không đúng định dạng UUID.' });
+      }
+      cleanCategoryId = categoryId.trim();
+      const catExists = await DocumentCategory.findByPk(cleanCategoryId, { attributes: ['id'] });
+      if (!catExists) {
+        return res.status(404).json({ message: 'Không tìm thấy danh mục tài liệu được chọn.' });
+      }
+    }
+
+    let parsedScheduledAt = null;
+    if (scheduledPublishAt !== undefined && scheduledPublishAt !== null && scheduledPublishAt !== '') {
+      const dt = new Date(scheduledPublishAt);
+      if (isNaN(dt.getTime())) {
+        return res.status(400).json({ message: 'Thời điểm hẹn lịch công bố không hợp lệ.' });
+      }
+      parsedScheduledAt = dt;
+    }
+
     let { originalname, mimetype, size, buffer } = req.file;
-    // Sửa lỗi font tiếng Việt cho tên file từ multer
     originalname = Buffer.from(originalname, 'latin1').toString('utf8');
-    
-    const path = require('path');
+
     const safeJsonParse = (val) => {
       if (!val) return [];
       if (Array.isArray(val)) return val;
@@ -150,117 +243,132 @@ exports.createDocument = async (req, res) => {
         const parsed = JSON.parse(val);
         return Array.isArray(parsed) ? parsed : [parsed];
       } catch {
-        return typeof val === 'string' ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+        return typeof val === 'string' ? val.split(',').map((s) => s.trim()).filter(Boolean) : [];
       }
     };
 
-    const safeOriginalName = originalname.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_');
+    const safeOriginalName = path.basename(originalname).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_');
     const fileNameOnDisk = `${Date.now()}_${safeOriginalName}`;
     const fileUrl = `/storage/documents/${fileNameOnDisk}`;
-    const storageDir = path.join(__dirname, '../storage/documents');
-    
-    if (!fs.existsSync(storageDir)) {
-      fs.mkdirSync(storageDir, { recursive: true });
+
+    if (!fs.existsSync(STORAGE_DOCUMENTS_DIR)) {
+      fs.mkdirSync(STORAGE_DOCUMENTS_DIR, { recursive: true });
     }
-    const absoluteFilePath = path.join(storageDir, fileNameOnDisk);
+    const absoluteFilePath = path.resolve(STORAGE_DOCUMENTS_DIR, fileNameOnDisk);
 
     if (buffer) {
       await fs.promises.writeFile(absoluteFilePath, buffer);
+      writtenFilePath = absoluteFilePath;
     }
 
-    // Trích xuất text
-    const content = await extractTextFromBuffer(buffer || (fs.existsSync(absoluteFilePath) ? await fs.promises.readFile(absoluteFilePath) : null), mimetype, originalname);
+    const content = await extractTextFromBuffer(
+      buffer || (fs.existsSync(absoluteFilePath) ? await fs.promises.readFile(absoluteFilePath) : null),
+      mimetype,
+      originalname
+    );
     const contentUnaccented = removeAccents(content);
-    const titleUnaccented = removeAccents(title);
+    const titleUnaccented = removeAccents(cleanTitle);
 
     const doc = await Document.create({
-      title,
+      title: cleanTitle,
       fileName: originalname,
       fileUrl,
       mimeType: mimetype,
       size,
       content,
       contentUnaccented: `${titleUnaccented} ${contentUnaccented}`,
-      visibility: visibility || 'PUBLIC',
+      visibility: cleanVisibility,
       targetDepartments: safeJsonParse(targetDepartments),
       targetRoles: safeJsonParse(targetRoles),
       targetEmployees: safeJsonParse(targetEmployees),
       senderId: req.user.id,
-      status: status || 'PUBLISHED',
-      scheduledPublishAt: scheduledPublishAt || null,
-      categoryId: categoryId || null,
+      status: cleanStatus,
+      scheduledPublishAt: parsedScheduledAt,
+      categoryId: cleanCategoryId,
     });
 
-    // Đẩy vào hàng đợi Bull + gom lô Bulk để đồng bộ Elasticsearch bất đồng bộ (không block request)
+    // Đã lưu DB thành công -> không xóa file nữa
+    writtenFilePath = null;
+
     elasticQueueService.enqueueIndexDocument(doc.id);
 
-    res.status(201).json(doc);
+    return res.status(201).json(doc);
   } catch (error) {
+    // Dọn file rác nếu ghi DB thất bại
+    if (writtenFilePath) {
+      fs.promises.unlink(writtenFilePath).catch(() => {});
+    }
     console.error('Lỗi tạo document:', error);
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Ham nay dung de lay danh sach tai lieu co phan trang va tim kiem thong minh
-// Giai thich code khong thuan:
-// - Loc phan quyen tai tang SQL: Nhan vien chi thay tai lieu PUBLIC, do minh tao, hoac duoc phan quyen theo Department/Role/EmployeeId
-// - Tim kiem thong minh: Uu tien tim kiem toan van qua Elasticsearch, neu khong co thi fallback ve SQL LIKE khong dau
+// Lấy danh sách tài liệu có phân trang & tìm kiếm thông minh
+// TỐI ƯU: Loại trừ cột content & contentUnaccented (TEXT) để giảm >90% dung lượng payload + lọc status PUBLISHED tại SQL
 exports.getDocuments = async (req, res) => {
   try {
     const { keyword, categoryId, page, limit } = req.query;
 
+    if (categoryId !== undefined && categoryId !== null && categoryId !== '' && !isValidUuid(categoryId)) {
+      return res.status(400).json({ message: 'Mã danh mục tài liệu không đúng định dạng UUID.' });
+    }
+
     const userRole = req.user.role ? req.user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
-    const userRoles = (req.user.roles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
-    const allUserRoles = [userRole, ...userRoles];
+    const userRoles = (req.user.roles || []).map((r) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+    const allUserRoles = [...new Set([userRole, ...userRoles])].filter(Boolean);
     const isAdmin = allUserRoles.includes('admin');
     const userDept = req.user.department ? req.user.department.trim() : '';
     const userId = req.user.id ? req.user.id.toString() : '';
 
-    let baseConditions = [];
+    const baseConditions = [];
 
-    // Phân quyền tại tầng SQL: Chỉ query tài liệu người dùng có quyền tiếp cận
+    // Phân quyền & trạng thái tại tầng SQL để count/totalPages chính xác
     if (!isAdmin) {
-      const scopeConditions = [
-        { visibility: 'PUBLIC' },
-        { senderId: userId }
-      ];
+      const publishedScopeConditions = [{ visibility: 'PUBLIC' }];
 
       if (userDept) {
-        scopeConditions.push({ targetDepartments: { [Op.like]: `%"${userDept}"%` } });
-        scopeConditions.push({ targetDepartments: { [Op.like]: `%${userDept}%` } });
+        publishedScopeConditions.push({ targetDepartments: { [Op.like]: `%"${userDept}"%` } });
+        publishedScopeConditions.push({ targetDepartments: { [Op.like]: `%${userDept}%` } });
       }
 
       for (const r of allUserRoles) {
-        if (r) {
-          scopeConditions.push({ targetRoles: { [Op.like]: `%"${r}"%` } });
-          scopeConditions.push({ targetRoles: { [Op.like]: `%${r}%` } });
-        }
+        publishedScopeConditions.push({ targetRoles: { [Op.like]: `%"${r}"%` } });
+        publishedScopeConditions.push({ targetRoles: { [Op.like]: `%${r}%` } });
       }
 
       if (userId) {
-        scopeConditions.push({ targetEmployees: { [Op.like]: `%"${userId}"%` } });
-        scopeConditions.push({ targetEmployees: { [Op.like]: `%${userId}%` } });
+        publishedScopeConditions.push({ targetEmployees: { [Op.like]: `%"${userId}"%` } });
+        publishedScopeConditions.push({ targetEmployees: { [Op.like]: `%${userId}%` } });
       }
 
-      baseConditions.push({ [Op.or]: scopeConditions });
+      baseConditions.push({
+        [Op.or]: [
+          { senderId: userId },
+          {
+            [Op.and]: [
+              { status: 'PUBLISHED' },
+              { [Op.or]: publishedScopeConditions }
+            ]
+          }
+        ]
+      });
     }
 
     if (categoryId) {
-      baseConditions.push({ categoryId });
+      baseConditions.push({ categoryId: categoryId.trim() });
     }
 
-    if (keyword) {
-      // 1. Tìm kiếm bằng Elasticsearch
-      const matchedIds = await elasticService.searchDocuments(keyword);
-      
+    if (keyword && String(keyword).trim()) {
+      const cleanRawKeyword = String(keyword).trim().slice(0, MAX_KEYWORD_LENGTH);
+      const matchedIds = await elasticService.searchDocuments(cleanRawKeyword);
+
       if (matchedIds && matchedIds.length > 0) {
         baseConditions.push({ id: { [Op.in]: matchedIds } });
       } else {
-        // Fallback về SQL Like
-        const cleanKeyword = removeAccents(keyword);
+        const cleanKeyword = removeAccents(cleanRawKeyword);
         baseConditions.push({
           [Op.or]: [
-            { title: { [Op.like]: `%${keyword}%` } },
+            { title: { [Op.like]: `%${cleanRawKeyword}%` } },
             { contentUnaccented: { [Op.like]: `%${cleanKeyword}%` } }
           ]
         });
@@ -270,11 +378,13 @@ exports.getDocuments = async (req, res) => {
     const where = baseConditions.length > 0 ? { [Op.and]: baseConditions } : {};
 
     const pageNum = parseInt(page, 10);
-    const limitNum = parseInt(limit, 10);
-    const isPaginated = !isNaN(pageNum) && pageNum > 0 && !isNaN(limitNum) && limitNum > 0;
+    const rawLimitNum = parseInt(limit, 10);
+    const isPaginated = !isNaN(pageNum) && pageNum > 0 && !isNaN(rawLimitNum) && rawLimitNum > 0;
+    const limitNum = isPaginated ? Math.min(rawLimitNum, MAX_PAGE_LIMIT) : UNPAGINATED_SAFETY_LIMIT;
 
     const queryOptions = {
       where,
+      attributes: { exclude: LIST_EXCLUDED_ATTRIBUTES },
       include: [
         { model: Employee, as: 'sender', attributes: ['id', 'fullName', 'email', 'department'] }
       ],
@@ -285,7 +395,7 @@ exports.getDocuments = async (req, res) => {
       queryOptions.limit = limitNum;
       queryOptions.offset = (pageNum - 1) * limitNum;
       const { rows, count } = await Document.findAndCountAll(queryOptions);
-      const filteredRows = rows.filter(doc => userCanAccessDocument(doc, req.user));
+      const filteredRows = rows.filter((doc) => userCanAccessDocument(doc, req.user));
       return res.json({
         items: filteredRows,
         total: count,
@@ -295,21 +405,27 @@ exports.getDocuments = async (req, res) => {
       });
     }
 
+    queryOptions.limit = UNPAGINATED_SAFETY_LIMIT;
     const docs = await Document.findAll(queryOptions);
-    const accessibleDocs = docs.filter(doc => userCanAccessDocument(doc, req.user));
-    res.json(accessibleDocs);
+    const accessibleDocs = docs.filter((doc) => userCanAccessDocument(doc, req.user));
+    return res.json(accessibleDocs);
   } catch (error) {
     console.error('Lỗi lấy tài liệu:', error);
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Ham nay dung de tai file tai lieu ve may tinh
-// Giai thich code khong thuan: Kiem tra ham userCanAccessDocument truoc khi cho phep res.download de dam bao khong bi lo tai lieu mat
+// Tải file tài liệu về máy tính (có kiểm tra quyền & đường dẫn an toàn)
 exports.downloadDocument = async (req, res) => {
   try {
     const { id } = req.params;
-    const doc = await Document.findByPk(id);
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ message: 'Mã tài liệu không đúng định dạng UUID' });
+    }
+
+    const doc = await Document.findByPk(id.trim(), {
+      attributes: { exclude: LIST_EXCLUDED_ATTRIBUTES }
+    });
     if (!doc) return res.status(404).json({ message: 'Không tìm thấy tài liệu' });
 
     if (!userCanAccessDocument(doc, req.user)) {
@@ -321,19 +437,24 @@ exports.downloadDocument = async (req, res) => {
       return res.status(404).json({ message: 'File không tồn tại trên hệ thống lưu trữ' });
     }
 
-    res.download(filePath, doc.fileName || path.basename(filePath));
+    return res.download(filePath, doc.fileName || path.basename(filePath));
   } catch (error) {
     console.error('Lỗi tải tài liệu:', error);
-    res.status(500).json({ message: 'Lỗi server khi tải tài liệu', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi tải tài liệu' });
   }
 };
 
-// Ham nay dung de xem truc tuyen file tai lieu (PDF, anh) tren trinh duyet
-// Giai thich code khong thuan: Kiem tra quyen truy cap va su dung fs.createReadStream().pipe(res) voi Content-Disposition: inline
+// Xem trực tuyến file tài liệu (PDF, ảnh) trên trình duyệt — có xử lý lỗi stream an toàn
 exports.previewDocument = async (req, res) => {
   try {
     const { id } = req.params;
-    const doc = await Document.findByPk(id);
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ message: 'Mã tài liệu không đúng định dạng UUID' });
+    }
+
+    const doc = await Document.findByPk(id.trim(), {
+      attributes: { exclude: LIST_EXCLUDED_ATTRIBUTES }
+    });
     if (!doc) return res.status(404).json({ message: 'Không tìm thấy tài liệu' });
 
     if (!userCanAccessDocument(doc, req.user)) {
@@ -345,24 +466,40 @@ exports.previewDocument = async (req, res) => {
       return res.status(404).json({ message: 'File không tồn tại trên hệ thống lưu trữ' });
     }
 
-    const SAFE_INLINE_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain']);
     const mime = doc.mimeType || 'application/octet-stream';
     const disposition = SAFE_INLINE_MIMES.has(mime) ? 'inline' : 'attachment';
+    const encodedName = encodeURIComponent(doc.fileName || 'document');
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', `${disposition}; filename="${encodeURIComponent(doc.fileName || 'document')}"`);
-    fs.createReadStream(filePath).pipe(res);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${encodedName}"; filename*=UTF-8''${encodedName}`);
+
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', (streamErr) => {
+      console.error('Lỗi stream preview tài liệu:', streamErr);
+      if (!res.headersSent) {
+        res.status(500).json({ message: 'Lỗi đọc tệp tài liệu' });
+      } else {
+        res.destroy();
+      }
+    });
+    return stream.pipe(res);
   } catch (error) {
     console.error('Lỗi preview tài liệu:', error);
-    res.status(500).json({ message: 'Lỗi server khi xem tài liệu', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi xem tài liệu' });
   }
 };
 
-// Ham nay dung de lay thong tin chi tiet cua mot tai lieu va tu dong tang so luot xem (viewCount)
+// Lấy chi tiết tài liệu và tăng lượt xem (viewCount)
 exports.viewDocument = async (req, res) => {
   try {
     const { id } = req.params;
-    const doc = await Document.findByPk(id, {
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ message: 'Mã tài liệu không đúng định dạng UUID' });
+    }
+
+    const doc = await Document.findByPk(id.trim(), {
+      attributes: { exclude: ['contentUnaccented'] },
       include: [{ model: Employee, as: 'sender', attributes: ['id', 'fullName', 'department'] }]
     });
 
@@ -371,26 +508,42 @@ exports.viewDocument = async (req, res) => {
       return res.status(403).json({ message: 'Bạn không có quyền xem tài liệu này.' });
     }
 
-    await doc.increment('viewCount', { by: 1 });
-    doc.viewCount = (doc.viewCount || 0) + 1;
-    res.json(doc);
+    // await doc.increment('viewCount', { by: 1 });
+    // doc.viewCount = (doc.viewCount || 0) + 1;
+    return res.json(doc);
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('Lỗi xem chi tiết tài liệu:', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Ham nay dung de hoi dap truc tiep voi noi dung tai lieu su dung Google Gemini AI (RAG tren tai lieu)
-// Giai thich code khong thuan:
-// - Dua noi dung text trich xuat cua tai lieu vao System Instruction
-// - Yeu cau AI tra loi bang Markdown va chi dua vao thong tin co trong tai lieu, khong duoc bia dat
+// Hỏi đáp trực tiếp với nội dung tài liệu bằng Google Gemini AI (có rate-limit & cắt giới hạn token)
 exports.askAIDocument = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ message: 'Mã tài liệu không đúng định dạng UUID.' });
+    }
+
     const { question, history = [] } = req.body;
+    const cleanQuestion = typeof question === 'string' ? question.trim() : '';
+    if (!cleanQuestion) {
+      return res.status(400).json({ message: 'Vui lòng nhập câu hỏi.' });
+    }
+    if (cleanQuestion.length > MAX_QUESTION_LENGTH) {
+      return res.status(400).json({ message: `Câu hỏi vượt quá giới hạn ${MAX_QUESTION_LENGTH} ký tự.` });
+    }
 
-    if (!question) return res.status(400).json({ message: 'Vui lòng nhập câu hỏi.' });
+    const rateCheck = await checkDocAiRateLimit(String(req.user.id));
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        message: 'Bạn gửi yêu cầu hỏi AI quá nhanh. Vui lòng thử lại sau ít giây.',
+        retryAfter: rateCheck.retryAfter
+      });
+    }
 
-    const doc = await Document.findByPk(id, {
+    const doc = await Document.findByPk(id.trim(), {
+      attributes: { exclude: ['contentUnaccented'] },
       include: [{ model: Employee, as: 'sender', attributes: ['id', 'fullName'] }]
     });
 
@@ -401,13 +554,18 @@ exports.askAIDocument = async (req, res) => {
 
     if (!ai) return res.json({ answer: 'AI chưa được cấu hình (Thiếu API Key).' });
 
+    const rawContent = doc.content || '';
+    const truncatedContent = rawContent.length > MAX_CHARS_PER_DOC
+      ? `${rawContent.slice(0, MAX_CHARS_PER_DOC)}\n...[Nội dung đã được rút gọn bớt do văn bản quá dài]...`
+      : rawContent;
+
     const systemPrompt = `Bạn là Trợ lý AI chuyên nghiệp thuộc Hệ thống Quản lý Tài Liệu HRMS.
 Nhiệm vụ của bạn là giải đáp thắc mắc dựa TRỰC TIẾP và DUY NHẤT trên nội dung tài liệu sau.
 
 THÔNG TIN TÀI LIỆU:
 - Tiêu đề: ${doc.title}
 - NỘI DUNG VĂN BẢN TRÍCH XUẤT:
-${doc.content || 'Nội dung chưa trích xuất đủ, hãy giải đáp dựa trên thông tin sẵn có.'}
+${truncatedContent || 'Nội dung chưa trích xuất đủ, hãy giải đáp dựa trên thông tin sẵn có.'}
 
 YÊU CẦU TRÌNH BÀY (RẤT QUAN TRỌNG):
 1. BẮT BUỘC sử dụng Markdown để định dạng câu trả lời cho đẹp mắt.
@@ -416,15 +574,10 @@ YÊU CẦU TRÌNH BÀY (RẤT QUAN TRỌNG):
 4. Trả lời súc tích, đi thẳng vào trọng tâm câu hỏi.
 5. Nếu tài liệu không có thông tin để trả lời, hãy nói rõ: "Rất tiếc, tài liệu này không đề cập đến thông tin bạn hỏi." (Không bịa đặt thông tin).`;
 
-    let formattedHistory = [];
-    if (Array.isArray(history)) {
-      formattedHistory = history
-        .filter(m => m.sender === 'user' || m.sender === 'ai' || m.role === 'user' || m.role === 'model')
-        .map(m => ({
-          role: (m.sender === 'user' || m.role === 'user') ? 'user' : 'model',
-          parts: [{ text: m.text || m.content || '' }]
-        }));
-    }
+    const formattedHistory = sanitizeClientHistory(history).map((m) => ({
+      role: m.sender === 'user' ? 'user' : 'model',
+      parts: [{ text: m.text }]
+    }));
 
     const chat = ai.chats.create({
       model: AI_MODEL,
@@ -434,40 +587,46 @@ YÊU CẦU TRÌNH BÀY (RẤT QUAN TRỌNG):
       }
     });
 
-    const response = await chat.sendMessage({ message: question });
+    const response = await chat.sendMessage({ message: cleanQuestion });
+    const answerText = typeof response?.text === 'string' && response.text
+      ? response.text
+      : 'Không nhận được phản hồi từ AI.';
 
-    res.json({ answer: response.text });
+    return res.json({ answer: answerText });
   } catch (error) {
     console.error('Lỗi hỏi AI tài liệu:', error);
-    res.status(500).json({ message: 'Lỗi server khi hỏi AI', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi hỏi AI' });
   }
 };
 
-const MAX_MULTI_DOC_COUNT = 4;
-const MAX_CHARS_PER_DOC = 60000;
-
-// Ham ho tro: truy van 1 lan va giu dung thu tu danh sach van ban ma nguoi dung da chon
-async function loadOrderedAccessibleDocuments(rawIds, user) {
+// Hàm hỗ trợ: truy vấn 1 lần và giữ đúng thứ tự danh sách văn bản (validate UUID tránh lỗi SQL Server)
+async function loadOrderedAccessibleDocuments(rawIds, user, { includeContent = false } = {}) {
   const orderedIds = Array.from(
     new Set((Array.isArray(rawIds) ? rawIds : []).map((id) => String(id || '').trim()).filter(Boolean))
   );
 
   if (orderedIds.length === 0) {
-    return { orderedIds: [], orderedDocs: [], missingIds: [], unauthorizedIds: [] };
+    return { orderedIds: [], orderedDocs: [], missingIds: [], unauthorizedIds: [], invalidIds: [] };
   }
 
-  const docs = await Document.findAll({
-    where: { id: { [Op.in]: orderedIds } },
-    include: [{ model: Employee, as: 'sender', attributes: ['id', 'fullName', 'email', 'department'] }]
-  });
+  const invalidIds = orderedIds.filter((id) => !isValidUuid(id));
+  const validQueryIds = orderedIds.filter((id) => isValidUuid(id));
 
-  const docMap = new Map(docs.map((d) => [String(d.id), d]));
+  const docs = validQueryIds.length > 0
+    ? await Document.findAll({
+        where: { id: { [Op.in]: validQueryIds } },
+        attributes: { exclude: includeContent ? ['contentUnaccented'] : LIST_EXCLUDED_ATTRIBUTES },
+        include: [{ model: Employee, as: 'sender', attributes: ['id', 'fullName', 'email', 'department'] }]
+      })
+    : [];
+
+  const docMap = new Map(docs.map((d) => [String(d.id).toLowerCase(), d]));
   const orderedDocs = [];
-  const missingIds = [];
+  const missingIds = [...invalidIds];
   const unauthorizedIds = [];
 
-  for (const id of orderedIds) {
-    const doc = docMap.get(id);
+  for (const id of validQueryIds) {
+    const doc = docMap.get(id.toLowerCase());
     if (!doc) {
       missingIds.push(id);
     } else if (!userCanAccessDocument(doc, user)) {
@@ -477,17 +636,18 @@ async function loadOrderedAccessibleDocuments(rawIds, user) {
     }
   }
 
-  return { orderedIds, orderedDocs, missingIds, unauthorizedIds };
+  return { orderedIds: validQueryIds, orderedDocs, missingIds, unauthorizedIds, invalidIds };
 }
 
-// Lay phien tro chuyen AI da van ban hien tai theo session dang nhap cua user (tu Redis / RAM, khong ton DB)
+// Lấy phiên trò chuyện AI đa văn bản hiện tại theo session đăng nhập
 exports.getMultiDocAISession = async (req, res) => {
   try {
     const session = await docAISessionService.getSession(req.user);
-    const { orderedDocs } = await loadOrderedAccessibleDocuments(session.documentIds, req.user);
+    const { orderedDocs } = await loadOrderedAccessibleDocuments(session.documentIds, req.user, {
+      includeContent: false
+    });
     const validIds = orderedDocs.map((d) => String(d.id));
 
-    // Neu co tai lieu da bi xoa hoac thu hoi quyen, tu dong cap nhat lai danh sach hop le trong session
     if (validIds.length !== session.documentIds.length) {
       await docAISessionService.saveSession(req.user, {
         documentIds: validIds,
@@ -495,7 +655,7 @@ exports.getMultiDocAISession = async (req, res) => {
       });
     }
 
-    res.json({
+    return res.json({
       documentIds: validIds,
       documents: orderedDocs,
       messages: session.messages,
@@ -503,11 +663,11 @@ exports.getMultiDocAISession = async (req, res) => {
     });
   } catch (error) {
     console.error('Lỗi lấy phiên chat AI đa văn bản:', error);
-    res.status(500).json({ message: 'Lỗi server khi tải phiên trò chuyện AI', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi tải phiên trò chuyện AI' });
   }
 };
 
-// Luu danh sach va thu tu 0-4 van ban dang chon vao session dang nhap hien tai
+// Lưu danh sách và thứ tự 0-4 văn bản đang chọn vào session đăng nhập hiện tại
 exports.saveMultiDocAISelection = async (req, res) => {
   try {
     const { documentIds = [] } = req.body;
@@ -518,7 +678,14 @@ exports.saveMultiDocAISelection = async (req, res) => {
       return res.status(400).json({ message: `Chỉ được chọn tối đa ${MAX_MULTI_DOC_COUNT} văn bản cùng lúc.` });
     }
 
-    const { orderedDocs, unauthorizedIds } = await loadOrderedAccessibleDocuments(documentIds, req.user);
+    const { orderedDocs, unauthorizedIds, invalidIds } = await loadOrderedAccessibleDocuments(
+      documentIds,
+      req.user,
+      { includeContent: false }
+    );
+    if (invalidIds.length > 0) {
+      return res.status(400).json({ message: 'Một hoặc nhiều mã tài liệu không đúng định dạng UUID.' });
+    }
     if (unauthorizedIds.length > 0) {
       return res.status(403).json({ message: 'Bạn không có quyền truy cập một hoặc nhiều tài liệu đã chọn.' });
     }
@@ -526,18 +693,18 @@ exports.saveMultiDocAISelection = async (req, res) => {
     const validIds = orderedDocs.map((d) => String(d.id));
     const saved = await docAISessionService.updateSessionDocuments(req.user, validIds);
 
-    res.json({
+    return res.json({
       documentIds: saved.documentIds,
       documents: orderedDocs,
       messages: saved.messages
     });
   } catch (error) {
     console.error('Lỗi lưu danh sách tài liệu AI session:', error);
-    res.status(500).json({ message: 'Lỗi server khi lưu lựa chọn tài liệu', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi lưu lựa chọn tài liệu' });
   }
 };
 
-// Xoa toan bo lich su hoi dap AI da van ban cua session dang nhap hien tai
+// Xóa toàn bộ lịch sử hỏi đáp AI đa văn bản của session đăng nhập hiện tại
 exports.clearMultiDocAISession = async (req, res) => {
   try {
     const keepSelection = req.query.keepSelection === 'true';
@@ -550,20 +717,24 @@ exports.clearMultiDocAISession = async (req, res) => {
     } else {
       await docAISessionService.clearSession(req.user);
     }
-    res.json({ message: 'Đã xóa phiên trò chuyện AI thành công.' });
+    return res.json({ message: 'Đã xóa phiên trò chuyện AI thành công.' });
   } catch (error) {
     console.error('Lỗi xóa phiên chat AI đa văn bản:', error);
-    res.status(500).json({ message: 'Lỗi server khi xóa phiên trò chuyện', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi xóa phiên trò chuyện' });
   }
 };
 
-// Hoi dap AI dong thoi tren 1-4 van ban theo dung thu tu nguoi dung sap xep va luu lich su vao session dang nhap
+// Hỏi đáp AI đồng thời trên 1-4 văn bản theo đúng thứ tự người dùng sắp xếp
 exports.askAIMultiDocuments = async (req, res) => {
   try {
     const { documentIds, question, history = [] } = req.body;
 
-    if (!question || !String(question).trim()) {
+    const cleanQuestion = typeof question === 'string' ? question.trim() : '';
+    if (!cleanQuestion) {
       return res.status(400).json({ message: 'Vui lòng nhập câu hỏi.' });
+    }
+    if (cleanQuestion.length > MAX_QUESTION_LENGTH) {
+      return res.status(400).json({ message: `Câu hỏi vượt quá giới hạn ${MAX_QUESTION_LENGTH} ký tự.` });
     }
     if (!Array.isArray(documentIds) || documentIds.length === 0) {
       return res.status(400).json({ message: 'Vui lòng chọn ít nhất 1 văn bản để hỏi AI.' });
@@ -572,11 +743,20 @@ exports.askAIMultiDocuments = async (req, res) => {
       return res.status(400).json({ message: `Chỉ được chọn tối đa ${MAX_MULTI_DOC_COUNT} văn bản cùng lúc.` });
     }
 
-    const { orderedIds, orderedDocs, missingIds, unauthorizedIds } = await loadOrderedAccessibleDocuments(
-      documentIds,
-      req.user
-    );
+    const rateCheck = await checkDocAiRateLimit(String(req.user.id));
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        message: 'Bạn gửi yêu cầu hỏi AI quá nhanh. Vui lòng thử lại sau ít giây.',
+        retryAfter: rateCheck.retryAfter
+      });
+    }
 
+    const { orderedIds, orderedDocs, missingIds, unauthorizedIds, invalidIds } =
+      await loadOrderedAccessibleDocuments(documentIds, req.user, { includeContent: true });
+
+    if (invalidIds.length > 0) {
+      return res.status(400).json({ message: 'Một hoặc nhiều mã tài liệu không đúng định dạng UUID.' });
+    }
     if (missingIds.length > 0) {
       return res.status(404).json({ message: 'Một hoặc nhiều tài liệu đã chọn không còn tồn tại.' });
     }
@@ -584,23 +764,12 @@ exports.askAIMultiDocuments = async (req, res) => {
       return res.status(403).json({ message: 'Bạn không có quyền truy cập một hoặc nhiều tài liệu đã chọn.' });
     }
 
-    const cleanQuestion = String(question).trim();
     const session = await docAISessionService.getSession(req.user);
 
-    // Uu tien lich su luu tren session Redis; neu session rong thi cho phep nhan history tu client
     const priorMessages =
       session.messages.length > 0
-        ? session.messages
-        : Array.isArray(history)
-          ? history
-              .filter((m) => m && (m.sender === 'user' || m.sender === 'ai' || m.role === 'user' || m.role === 'model'))
-              .map((m, idx) => ({
-                id: String(m.id || `hist-${idx}`),
-                sender: m.sender === 'user' || m.role === 'user' ? 'user' : 'ai',
-                text: String(m.text || m.content || ''),
-                createdAt: new Date().toISOString()
-              }))
-          : [];
+        ? session.messages.slice(-MAX_AI_HISTORY_ITEMS)
+        : sanitizeClientHistory(history);
 
     if (!ai) {
       const noAiAnswer = 'AI chưa được cấu hình (Thiếu GEMINI_API_KEY trên máy chủ).';
@@ -657,7 +826,9 @@ QUY TẮC TRẢ LỜI BẮT BUỘC:
     });
 
     const response = await chat.sendMessage({ message: cleanQuestion });
-    const answerText = response.text || 'Không nhận được phản hồi từ AI.';
+    const answerText = typeof response?.text === 'string' && response.text
+      ? response.text
+      : 'Không nhận được phản hồi từ AI.';
 
     const nowIso = new Date().toISOString();
     const updatedMessages = [
@@ -671,30 +842,35 @@ QUY TẮC TRẢ LỜI BẮT BUỘC:
       messages: updatedMessages
     });
 
-    res.json({
+    return res.json({
       answer: answerText,
       messages: savedSession.messages,
       documentIds: savedSession.documentIds
     });
   } catch (error) {
     console.error('Lỗi hỏi AI đa tài liệu:', error);
-    res.status(500).json({ message: 'Lỗi server khi hỏi AI đa văn bản', error: error.message });
+    return res.status(500).json({ message: 'Lỗi server khi hỏi AI đa văn bản' });
   }
 };
 
-// Ham nay dung de xoa tai lieu khoi he thong
-// Giai thich code khong thuan: Kiem tra quyen Admin hoac chu so huu tai lieu, xoa file vat ly tren disk va xoa index tren Elasticsearch
+// Xóa tài liệu khỏi hệ thống (xóa DB trước rồi mới xóa file vật lý bất đồng bộ để tránh mất file khi DB lỗi)
 exports.deleteDocument = async (req, res) => {
   try {
     const { id } = req.params;
-    const doc = await Document.findByPk(id);
-    
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ message: 'Mã tài liệu không đúng định dạng UUID' });
+    }
+
+    const doc = await Document.findByPk(id.trim(), {
+      attributes: ['id', 'senderId', 'fileUrl']
+    });
+
     if (!doc) {
       return res.status(404).json({ message: 'Không tìm thấy tài liệu' });
     }
 
     const userRole = req.user.role ? req.user.role.toLowerCase().replace(/\s+/g, '_') : 'employee';
-    const userRoles = (req.user.roles || []).map(r => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
+    const userRoles = (req.user.roles || []).map((r) => (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_'));
     const allUserRoles = [userRole, ...userRoles];
     const isAdmin = allUserRoles.includes('admin') || allUserRoles.includes('hr_manager');
     const isOwner = doc.senderId && doc.senderId.toString() === req.user.id.toString();
@@ -703,23 +879,23 @@ exports.deleteDocument = async (req, res) => {
       return res.status(403).json({ message: 'Bạn không có quyền xóa tài liệu này' });
     }
 
-    const filePath = resolveDocumentFilePath(doc);
-    if (filePath && fs.existsSync(filePath)) {
-      try {
-        fs.unlinkSync(filePath);
-      } catch (unlinkErr) {
-        console.error('Lỗi xóa file vật lý:', unlinkErr.message);
-      }
-    }
-
     const docId = doc.id;
+    const filePath = resolveDocumentFilePath(doc);
+
+    // Xóa bản ghi DB trước để đảm bảo không mất file vật lý nếu destroy() gặp lỗi
     await doc.destroy();
 
-    // Đẩy tác vụ xóa chỉ mục vào hàng đợi Bull + gom lô Bulk (bất đồng bộ)
+    if (filePath) {
+      fs.promises.unlink(filePath).catch((unlinkErr) => {
+        console.error('Lỗi xóa file vật lý:', unlinkErr.message);
+      });
+    }
+
     elasticQueueService.enqueueDeleteDocument(docId);
 
-    res.json({ message: 'Xóa tài liệu thành công' });
+    return res.json({ message: 'Xóa tài liệu thành công' });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('Lỗi xóa tài liệu:', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
