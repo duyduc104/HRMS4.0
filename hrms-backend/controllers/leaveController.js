@@ -1,15 +1,49 @@
-const { Leave, AttendanceExplanation, Employee, Attendance, Role } = require('../models');
+const { Leave, AttendanceExplanation, Employee, Attendance, Role, sequelize } = require('../models');
 const { Op } = require('sequelize');
+const redisClient = require('../config/redisClient');
 const { getPagination, formatPaginatedResponse } = require('../utils/pagination');
 const { calculateLeaveDays } = require('../utils/leaveUtils');
 const { getVietnamDate } = require('../utils/dateUtils');
 
 const IN_PROGRESS_STATUSES = ['Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'];
+const APPROVER_ROLE_NAMES = ['team_lead', 'department_manager', 'hr_manager', 'admin'];
+const VALID_LEAVE_TYPES = new Set(['Annual', 'Sick', 'Personal', 'Unpaid']);
+const VALID_EXPLANATION_TYPES = new Set(['Late', 'Missing_Punch', 'Leave_Early']);
+const APPROVER_DIR_CACHE_KEY = 'leave:approver_directory';
+const APPROVER_DIR_TTL_SEC = 60;
+const UNPAGINATED_SAFETY_LIMIT = 500;
+const MAX_REASON_LENGTH = 1000;
+const ANNUAL_LEAVE_QUOTA = 12;
+const MAX_MONTHLY_EXPLANATIONS = 3;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+let approverDirInFlight = null;
+
+const createHttpError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+const parsePositiveIntId = (raw) => {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+};
+
+const isValidDateStr = (dateStr) => {
+  if (typeof dateStr !== 'string' || !DATE_REGEX.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+};
+
+const sanitizeText = (raw, fallback, maxLen = MAX_REASON_LENGTH) => {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLen) : fallback;
+};
 
 // Helper lấy thông tin phân quyền role của người dùng đang đăng nhập
 function getUserRoleInfo(user = {}) {
   const role = (user.role || '').toLowerCase().replace(/\s+/g, '_');
-  const roles = (user.roles || []).map(r =>
+  const roles = (user.roles || []).map((r) =>
     (typeof r === 'string' ? r : r.name || '').toLowerCase().replace(/\s+/g, '_')
   );
   const allRoles = [...new Set([role, ...roles].filter(Boolean))];
@@ -32,15 +66,15 @@ function getUserRoleInfo(user = {}) {
 // Ban Giám Đốc (admin) chỉ xem theo dõi (chỉ duyệt thay khi phòng ban khuyết Trưởng phòng, hoặc duyệt đơn của chính Trưởng phòng).
 function getInitialApprovalStatus(roleInfo) {
   if (roleInfo.isDeptManager || roleInfo.isHR) {
-    return 'Pending_Admin'; // Trưởng phòng / HR tự nộp đơn -> trình Ban Giám Đốc duyệt
+    return 'Pending_Admin';
   }
   if (roleInfo.isTeamLead) {
-    return 'Pending_Manager'; // Trưởng nhóm tự nộp đơn -> trình thẳng Cấp 2 Trưởng phòng duyệt hoàn tất
+    return 'Pending_Manager';
   }
   if (roleInfo.isAdmin) {
     return 'Pending_Admin';
   }
-  return 'Pending'; // Nhân viên / Kế toán -> Bắt buộc từ Cấp 1 Trưởng nhóm -> Cấp 2 Trưởng phòng
+  return 'Pending';
 }
 
 async function resolveEmployeeInitialApprovalStatus(employeeId) {
@@ -71,51 +105,80 @@ function normalizePunchDateTime(value, dateStr) {
   return isNaN(parsed.getTime()) ? null : parsed;
 }
 
-// Danh bạ người duyệt theo từng phòng ban (phục vụ kiểm tra fallback khi phòng khuyết Trưởng nhóm / Trưởng phòng)
+// Danh bạ người duyệt theo từng phòng ban
+// TỐI ƯU: Chỉ query nhân viên thuộc 4 role quản lý + Cache Redis 60s + chống cache stampede
 async function buildApproverDirectory() {
-  const candidates = await Employee.findAll({
-    where: { isDeleted: false, status: 'active' },
-    attributes: ['id', 'username', 'fullName', 'department'],
-    include: [{ model: Role, as: 'roles', attributes: ['name'] }]
-  });
-
-  const teamLeadsByDept = {};
-  const deptManagersByDept = {};
-  const hrManagers = [];
-  const admins = [];
-
-  for (const emp of candidates) {
-    const rNames = (emp.roles || []).map(r => (r.name || '').toLowerCase().replace(/\s+/g, '_'));
-    const dept = (emp.department || '').trim();
-    const info = { id: emp.id, username: emp.username, fullName: emp.fullName, department: dept };
-
-    if (rNames.includes('team_lead') && dept) {
-      if (!teamLeadsByDept[dept]) teamLeadsByDept[dept] = [];
-      teamLeadsByDept[dept].push(info);
-    }
-    if (rNames.includes('department_manager') && dept) {
-      if (!deptManagersByDept[dept]) deptManagersByDept[dept] = [];
-      deptManagersByDept[dept].push(info);
-    }
-    if (rNames.includes('hr_manager')) {
-      hrManagers.push(info);
-    }
-    if (rNames.includes('admin')) {
-      admins.push(info);
+  if (redisClient?.isReady) {
+    try {
+      const cached = await redisClient.get(APPROVER_DIR_CACHE_KEY);
+      if (cached) return JSON.parse(cached);
+    } catch (err) {
+      console.warn('[LeaveController] Approver directory cache read error:', err.message);
     }
   }
 
-  return { teamLeadsByDept, deptManagersByDept, hrManagers, admins };
+  if (approverDirInFlight) {
+    return approverDirInFlight;
+  }
+
+  approverDirInFlight = (async () => {
+    const candidates = await Employee.findAll({
+      where: { isDeleted: false, status: 'active' },
+      attributes: ['id', 'username', 'fullName', 'department'],
+      include: [{
+        model: Role,
+        as: 'roles',
+        where: { name: { [Op.in]: APPROVER_ROLE_NAMES } },
+        attributes: ['name'],
+        required: true
+      }]
+    });
+
+    const teamLeadsByDept = {};
+    const deptManagersByDept = {};
+    const hrManagers = [];
+    const admins = [];
+
+    for (const emp of candidates) {
+      const rNames = (emp.roles || []).map((r) => (r.name || '').toLowerCase().replace(/\s+/g, '_'));
+      const dept = (emp.department || '').trim();
+      const info = { id: emp.id, username: emp.username, fullName: emp.fullName, department: dept };
+
+      if (rNames.includes('team_lead') && dept) {
+        if (!teamLeadsByDept[dept]) teamLeadsByDept[dept] = [];
+        teamLeadsByDept[dept].push(info);
+      }
+      if (rNames.includes('department_manager') && dept) {
+        if (!deptManagersByDept[dept]) deptManagersByDept[dept] = [];
+        deptManagersByDept[dept].push(info);
+      }
+      if (rNames.includes('hr_manager')) {
+        hrManagers.push(info);
+      }
+      if (rNames.includes('admin')) {
+        admins.push(info);
+      }
+    }
+
+    const directory = { teamLeadsByDept, deptManagersByDept, hrManagers, admins };
+
+    if (redisClient?.isReady) {
+      try {
+        await redisClient.setEx(APPROVER_DIR_CACHE_KEY, APPROVER_DIR_TTL_SEC, JSON.stringify(directory));
+      } catch (err) {
+        console.warn('[LeaveController] Approver directory cache write error:', err.message);
+      }
+    }
+
+    return directory;
+  })().finally(() => {
+    approverDirInFlight = null;
+  });
+
+  return approverDirInFlight;
 }
 
-// Kiểm tra quyền phê duyệt / từ chối theo quy trình:
-// 1. Cấp 1 ('Pending'): Bắt buộc Trưởng nhóm (team_lead) cùng phòng ban duyệt -> chuyển sang 'Pending_Manager'.
-//    - Nếu phòng khuyết Trưởng nhóm nhưng CÓ Trưởng phòng: Trưởng phòng duyệt hoàn tất luôn ('Approved').
-//    - Nếu phòng khuyết CẢ Trưởng nhóm LẪN Trưởng phòng: Mở fallback cho Ban Giám Đốc (admin) duyệt thay ('Approved').
-// 2. Cấp 2 ('Pending_Manager' / 'Pending_HR'): Bắt buộc Trưởng phòng (department_manager) cùng phòng ban duyệt hoàn tất -> 'Approved'.
-//    - BGĐ (admin) CHỈ XEM THEO DÕI (viewOnly: true), KHÔNG được duyệt trực tiếp khi phòng đã có Trưởng phòng!
-//    - Nếu phòng khuyết Trưởng phòng: Mở fallback cho Ban Giám Đốc (admin) duyệt thay ('Approved').
-// 3. 'Pending_Admin': Đơn của chính Trưởng phòng / HR nộp -> Ban Giám Đốc (admin) duyệt hoàn tất -> 'Approved'.
+// Kiểm tra quyền phê duyệt / từ chối theo quy trình đa cấp
 function evaluateStagePermission(item, roleInfo, currentUserId, directory = null, entityLabel = 'Đơn') {
   if (item.status === 'Approved') {
     return { allowed: false, httpStatus: 400, message: `${entityLabel} này đã được phê duyệt hoàn tất trước đó` };
@@ -133,9 +196,8 @@ function evaluateStagePermission(item, roleInfo, currentUserId, directory = null
   }
 
   const empDept = (item.employee?.department || '').trim();
-  const excludeSelf = (list) => (list || []).filter(u => String(u.id) !== String(item.employeeId));
+  const excludeSelf = (list) => (list || []).filter((u) => String(u.id) !== String(item.employeeId));
 
-  // Nếu có truyền directory thì kiểm tra thực tế phòng ban có Trưởng nhóm / Trưởng phòng khả dụng không
   const hasTeamLead = directory ? excludeSelf(directory.teamLeadsByDept?.[empDept]).length > 0 : true;
   const hasDeptManager = directory ? excludeSelf(directory.deptManagersByDept?.[empDept]).length > 0 : true;
 
@@ -157,17 +219,16 @@ function evaluateStagePermission(item, roleInfo, currentUserId, directory = null
         return {
           allowed: false,
           httpStatus: 400,
-          message: `Quy trình duyệt các cấp là bắt buộc: Trưởng nhóm (Cấp 1) phải duyệt trước khi chuyển lên Trưởng phòng (Cấp 2)!`
+          message: 'Quy trình duyệt các cấp là bắt buộc: Trưởng nhóm (Cấp 1) phải duyệt trước khi chuyển lên Trưởng phòng (Cấp 2)!'
         };
       }
       return {
         allowed: false,
         httpStatus: 403,
-        message: `Bạn chỉ có quyền duyệt đơn Cấp 1 của nhân viên thuộc nhóm/phòng ban mình phụ trách`
+        message: 'Bạn chỉ có quyền duyệt đơn Cấp 1 của nhân viên thuộc nhóm/phòng ban mình phụ trách'
       };
     }
 
-    // Fallback 1B: Phòng không có Trưởng nhóm nhưng CÓ Trưởng phòng -> Trưởng phòng duyệt hoàn tất
     if (hasDeptManager) {
       if (roleInfo.isDeptManager && roleInfo.department && empDept === roleInfo.department) {
         return { allowed: true, stage: 'TIER_2_DEPT_MANAGER_FINAL', nextStatus: 'Approved', isFallback: true };
@@ -187,7 +248,6 @@ function evaluateStagePermission(item, roleInfo, currentUserId, directory = null
       };
     }
 
-    // Fallback 1C: Phòng khuyết CẢ Trưởng nhóm LẪN Trưởng phòng -> Cho phép BGĐ (Admin) duyệt thay
     if (roleInfo.isAdmin) {
       return { allowed: true, stage: 'FALLBACK_BGD_FINAL', nextStatus: 'Approved', isFallback: true };
     }
@@ -222,11 +282,10 @@ function evaluateStagePermission(item, roleInfo, currentUserId, directory = null
       return {
         allowed: false,
         httpStatus: 403,
-        message: `Bạn chỉ có quyền duyệt đơn Cấp 2 của nhân viên thuộc phòng ban mình quản lý`
+        message: 'Bạn chỉ có quyền duyệt đơn Cấp 2 của nhân viên thuộc phòng ban mình quản lý'
       };
     }
 
-    // Fallback 2B: Phòng khuyết Trưởng phòng -> Cho phép Ban Giám Đốc (Admin) duyệt thay
     if (roleInfo.isAdmin) {
       return { allowed: true, stage: 'FALLBACK_BGD_FINAL', nextStatus: 'Approved', isFallback: true };
     }
@@ -254,8 +313,8 @@ function evaluateStagePermission(item, roleInfo, currentUserId, directory = null
 
 function attachNextApproverMeta(plainItem, empDepartment, directory, roleInfo = null, currentUserId = null, entityLabel = 'Đơn') {
   const dept = (empDepartment || plainItem.employee?.department || '').trim();
-  const excludeSelf = (list) => (list || []).filter(u => String(u.id) !== String(plainItem.employeeId));
-  const formatPeople = (list) => list.map(u => `${u.fullName} (${u.username})`).join(', ');
+  const excludeSelf = (list) => (list || []).filter((u) => String(u.id) !== String(plainItem.employeeId));
+  const formatPeople = (list) => list.map((u) => `${u.fullName} (${u.username})`).join(', ');
 
   const eligibleLeads = excludeSelf(directory.teamLeadsByDept[dept] || []);
   const eligibleMgrs = excludeSelf(directory.deptManagersByDept[dept] || []);
@@ -322,39 +381,37 @@ function attachNextApproverMeta(plainItem, empDepartment, directory, roleInfo = 
   };
 }
 
-// Đồng bộ ngày nghỉ phép đã duyệt sang bảng Attendance (xóa bản ghi Absent rỗng nếu có)
-async function syncApprovedLeaveToAttendance(leave) {
-  try {
-    const leaveStartStr = getVietnamDate(leave.startDate);
-    const leaveEndStr = getVietnamDate(leave.endDate);
-    const [sY, sM, sD] = leaveStartStr.split('-').map(Number);
-    const [eY, eM, eD] = leaveEndStr.split('-').map(Number);
-    const cur = new Date(sY, sM - 1, sD, 12, 0, 0);
-    const end = new Date(eY, eM - 1, eD, 12, 0, 0);
-    const leaveDates = [];
-    while (cur <= end) {
-      leaveDates.push(getVietnamDate(cur));
-      cur.setDate(cur.getDate() + 1);
-    }
-    if (leaveDates.length > 0) {
-      await Attendance.destroy({
-        where: {
-          employeeId: leave.employeeId,
-          date: { [Op.in]: leaveDates },
-          status: 'Absent',
-          checkInTime: null
-        }
-      });
-    }
-  } catch (syncErr) {
-    console.error('Lỗi khi đồng bộ nghỉ phép sang chấm công:', syncErr);
+// Đồng bộ ngày nghỉ phép đã duyệt sang bảng Attendance (hỗ trợ chạy trong Transaction)
+async function syncApprovedLeaveToAttendance(leave, transaction = null) {
+  const leaveStartStr = getVietnamDate(leave.startDate);
+  const leaveEndStr = getVietnamDate(leave.endDate);
+  const [sY, sM, sD] = leaveStartStr.split('-').map(Number);
+  const [eY, eM, eD] = leaveEndStr.split('-').map(Number);
+  const cur = new Date(sY, sM - 1, sD, 12, 0, 0);
+  const end = new Date(eY, eM - 1, eD, 12, 0, 0);
+  const leaveDates = [];
+  while (cur <= end) {
+    leaveDates.push(getVietnamDate(cur));
+    cur.setDate(cur.getDate() + 1);
+  }
+  if (leaveDates.length > 0) {
+    await Attendance.destroy({
+      where: {
+        employeeId: leave.employeeId,
+        date: { [Op.in]: leaveDates },
+        status: 'Absent',
+        checkInTime: null
+      },
+      ...(transaction ? { transaction } : {})
+    });
   }
 }
 
-// Đồng bộ giải trình đã duyệt hoàn tất sang bảng Attendance
-async function syncApprovedExplanationToAttendance(explanation, finalCheckIn, finalCheckOut) {
+// Đồng bộ giải trình đã duyệt hoàn tất sang bảng Attendance (hỗ trợ chạy trong Transaction)
+async function syncApprovedExplanationToAttendance(explanation, finalCheckIn, finalCheckOut, transaction = null) {
   const attendance = await Attendance.findOne({
-    where: { employeeId: explanation.employeeId, date: explanation.date }
+    where: { employeeId: explanation.employeeId, date: explanation.date },
+    ...(transaction ? { transaction, lock: transaction.LOCK.UPDATE } : {})
   });
 
   const defaultShiftIn = new Date(`${explanation.date}T08:00:00+07:00`);
@@ -372,16 +429,19 @@ async function syncApprovedExplanationToAttendance(explanation, finalCheckIn, fi
     } else if (!attendance.checkOutTime && (explanation.type === 'Missing_Punch' || explanation.type === 'Leave_Early')) {
       updateData.checkOutTime = defaultShiftOut;
     }
-    await attendance.update(updateData);
+    await attendance.update(updateData, transaction ? { transaction } : undefined);
   } else {
-    await Attendance.create({
-      employeeId: explanation.employeeId,
-      date: explanation.date,
-      status: 'Present',
-      checkInTime: finalCheckIn || defaultShiftIn,
-      checkOutTime: finalCheckOut || defaultShiftOut,
-      notes: `Cập nhật từ giải trình đã duyệt (${explanation.type})`
-    });
+    await Attendance.create(
+      {
+        employeeId: explanation.employeeId,
+        date: explanation.date,
+        status: 'Present',
+        checkInTime: finalCheckIn || defaultShiftIn,
+        checkOutTime: finalCheckOut || defaultShiftOut,
+        notes: `Cập nhật từ giải trình đã duyệt (${explanation.type})`
+      },
+      transaction ? { transaction } : undefined
+    );
   }
 }
 
@@ -414,15 +474,18 @@ exports.getMyLeaves = async (req, res) => {
     if (isPaginated) {
       queryOptions.limit = limit;
       queryOptions.offset = offset;
+      queryOptions.distinct = true;
       const { count, rows } = await Leave.findAndCountAll(queryOptions);
-      const enriched = rows.map(r => attachNextApproverMeta(r.toJSON(), myDept, directory));
+      const enriched = rows.map((r) => attachNextApproverMeta(r.toJSON(), myDept, directory));
       return formatPaginatedResponse(res, count, enriched, page, limit);
     }
 
+    queryOptions.limit = UNPAGINATED_SAFETY_LIMIT;
     const leaves = await Leave.findAll(queryOptions);
-    res.json(leaves.map(r => attachNextApproverMeta(r.toJSON(), myDept, directory)));
+    return res.json(leaves.map((r) => attachNextApproverMeta(r.toJSON(), myDept, directory)));
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('[Leave getMyLeaves]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
@@ -445,68 +508,96 @@ exports.createLeave = async (req, res) => {
       return res.status(400).json({ message: 'Ngày bắt đầu không thể lớn hơn ngày kết thúc nghỉ phép' });
     }
 
+    const normalizedLeaveType = leaveType ? String(leaveType).trim() : 'Annual';
+    if (!VALID_LEAVE_TYPES.has(normalizedLeaveType)) {
+      return res.status(400).json({ message: 'Loại nghỉ phép không hợp lệ (chỉ hỗ trợ Annual, Sick, Personal, Unpaid)' });
+    }
+
     const startStr = getVietnamDate(startDate);
     const endStr = getVietnamDate(endDate);
-
-    const overlappingLeave = await Leave.findOne({
-      where: {
-        employeeId: req.user.id,
-        status: { [Op.in]: [...IN_PROGRESS_STATUSES, 'Approved'] },
-        [Op.and]: [
-          { startDate: { [Op.lte]: endStr } },
-          { endDate: { [Op.gte]: startStr } }
-        ]
-      }
-    });
-
-    if (overlappingLeave) {
-      const existStart = new Date(overlappingLeave.startDate).toLocaleDateString('vi-VN');
-      const existEnd = new Date(overlappingLeave.endDate).toLocaleDateString('vi-VN');
-      return res.status(400).json({
-        message: `Bạn đã có một đơn nghỉ phép (${existStart} đến ${existEnd}) đang chờ duyệt hoặc đã được phê duyệt trong khoảng thời gian này!`
-      });
-    }
-
-    const normalizedLeaveType = leaveType || 'Annual';
-    if (normalizedLeaveType === 'Annual') {
-      const currentYear = parseInt(startStr.slice(0, 4), 10);
-      const yearStart = `${currentYear}-01-01`;
-      const yearEnd = `${currentYear}-12-31`;
-
-      const existingAnnualLeaves = await Leave.findAll({
-        where: {
-          employeeId: req.user.id,
-          leaveType: 'Annual',
-          status: { [Op.in]: ['Approved', ...IN_PROGRESS_STATUSES] },
-          startDate: { [Op.lte]: yearEnd },
-          endDate: { [Op.gte]: yearStart }
-        }
-      });
-
-      const totalDaysUsed = calculateLeaveDays(existingAnnualLeaves, new Date(`${yearStart}T00:00:00`), new Date(`${yearEnd}T23:59:59`));
-      const requestedDays = calculateLeaveDays([{ startDate: start, endDate: end }]);
-      const ANNUAL_LEAVE_QUOTA = 12;
-
-      if (totalDaysUsed + requestedDays > ANNUAL_LEAVE_QUOTA) {
-        return res.status(400).json({
-          message: `Số ngày phép năm xin nghỉ vượt quá quỹ phép năm quy định (${ANNUAL_LEAVE_QUOTA} ngày/năm). Bạn đã sử dụng/chờ duyệt ${totalDaysUsed} ngày. Vui lòng chọn loại 'Unpaid' (Nghỉ không lương) nếu muốn tiếp tục.`
-        });
-      }
-    }
-
+    const cleanReason = sanitizeText(reason, 'Nghỉ giải quyết việc cá nhân');
     const roleInfo = getUserRoleInfo(req.user);
     const initialStatus = getInitialApprovalStatus(roleInfo);
 
-    const leave = await Leave.create({
-      employeeId: req.user.id,
-      leaveType: leaveType || 'Annual',
-      startDate: startStr,
-      endDate: endStr,
-      reason: reason || 'Nghỉ giải quyết việc cá nhân',
-      status: initialStatus
+    // Bọc Transaction + khóa dòng Employee để chống double-submit trùng ngày / vượt quỹ 12 ngày phép năm
+    const { leave, employee } = await sequelize.transaction(async (t) => {
+      const lockedEmp = await Employee.findByPk(req.user.id, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (!lockedEmp) {
+        throw createHttpError(404, 'Không tìm thấy thông tin nhân viên');
+      }
+
+      const overlappingLeave = await Leave.findOne({
+        where: {
+          employeeId: req.user.id,
+          status: { [Op.in]: [...IN_PROGRESS_STATUSES, 'Approved'] },
+          [Op.and]: [
+            { startDate: { [Op.lte]: endStr } },
+            { endDate: { [Op.gte]: startStr } }
+          ]
+        },
+        transaction: t
+      });
+
+      if (overlappingLeave) {
+        const existStart = new Date(overlappingLeave.startDate).toLocaleDateString('vi-VN');
+        const existEnd = new Date(overlappingLeave.endDate).toLocaleDateString('vi-VN');
+        throw createHttpError(
+          400,
+          `Bạn đã có một đơn nghỉ phép (${existStart} đến ${existEnd}) đang chờ duyệt hoặc đã được phê duyệt trong khoảng thời gian này!`
+        );
+      }
+
+      if (normalizedLeaveType === 'Annual') {
+        const currentYear = parseInt(startStr.slice(0, 4), 10);
+        const yearStart = `${currentYear}-01-01`;
+        const yearEnd = `${currentYear}-12-31`;
+
+        const existingAnnualLeaves = await Leave.findAll({
+          where: {
+            employeeId: req.user.id,
+            leaveType: 'Annual',
+            status: { [Op.in]: ['Approved', ...IN_PROGRESS_STATUSES] },
+            startDate: { [Op.lte]: yearEnd },
+            endDate: { [Op.gte]: yearStart }
+          },
+          attributes: ['startDate', 'endDate'],
+          transaction: t
+        });
+
+        const totalDaysUsed = calculateLeaveDays(
+          existingAnnualLeaves,
+          new Date(`${yearStart}T00:00:00`),
+          new Date(`${yearEnd}T23:59:59`)
+        );
+        const requestedDays = calculateLeaveDays([{ startDate: start, endDate: end }]);
+
+        if (totalDaysUsed + requestedDays > ANNUAL_LEAVE_QUOTA) {
+          throw createHttpError(
+            400,
+            `Số ngày phép năm xin nghỉ vượt quá quỹ phép năm quy định (${ANNUAL_LEAVE_QUOTA} ngày/năm). Bạn đã sử dụng/chờ duyệt ${totalDaysUsed} ngày. Vui lòng chọn loại 'Unpaid' (Nghỉ không lương) nếu muốn tiếp tục.`
+          );
+        }
+      }
+
+      const createdLeave = await Leave.create(
+        {
+          employeeId: req.user.id,
+          leaveType: normalizedLeaveType,
+          startDate: startStr,
+          endDate: endStr,
+          reason: cleanReason,
+          status: initialStatus
+        },
+        { transaction: t }
+      );
+
+      return { leave: createdLeave, employee: lockedEmp };
     });
 
-    const employee = await Employee.findByPk(req.user.id, { attributes: ['fullName', 'department'] });
     const displayName = employee?.fullName || req.user.username || 'Nhân viên';
 
     const io = req.app.get('io');
@@ -518,24 +609,24 @@ exports.createLeave = async (req, res) => {
       });
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Tạo đơn nghỉ phép thành công, đang chờ cấp quản lý trực tiếp duyệt',
       leave
     });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Leave createLeave]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Lấy danh sách đơn nghỉ phép theo phân quyền:
-// - Team Lead (Cấp 1): Xem các đơn 'Pending' của phòng ban mình
-// - Department Manager (Cấp 2): Xem các đơn của phòng ban mình ('Pending', 'Pending_Manager', 'Pending_HR') để theo dõi Cấp 1 và duyệt chốt Cấp 2
-// - Admin (BGĐ) & HR: Xem theo dõi toàn bộ các đơn (bao cả đơn đang chờ lẫn đã duyệt gần đây); BGĐ chỉ xem trừ khi phòng khuyết quản lý
 exports.getAllPendingLeaves = async (req, res) => {
   try {
     const roleInfo = getUserRoleInfo(req.user);
     let whereCondition = {};
-    let employeeWhere = { isDeleted: false };
+    const employeeWhere = { isDeleted: false };
 
     if (roleInfo.isAdmin || roleInfo.isHR) {
       whereCondition = {
@@ -567,7 +658,8 @@ exports.getAllPendingLeaves = async (req, res) => {
           model: Employee,
           as: 'employee',
           attributes: ['id', 'fullName', 'code', 'department'],
-          where: employeeWhere
+          where: employeeWhere,
+          required: true
         },
         ...APPROVAL_INCLUDES
       ],
@@ -579,188 +671,246 @@ exports.getAllPendingLeaves = async (req, res) => {
     if (isPaginated) {
       queryOptions.limit = limit;
       queryOptions.offset = offset;
+      queryOptions.distinct = true;
       const { count, rows } = await Leave.findAndCountAll(queryOptions);
       const decoratedRows = rows
-        .map(r => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn nghỉ phép'))
+        .map((r) => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn nghỉ phép'))
         .sort((a, b) => Number(b.canCurrentUserAct) - Number(a.canCurrentUserAct));
       return formatPaginatedResponse(res, count, decoratedRows, page, limit);
     }
 
+    queryOptions.limit = UNPAGINATED_SAFETY_LIMIT;
     const leaves = await Leave.findAll(queryOptions);
     const decoratedLeaves = leaves
-      .map(r => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn nghỉ phép'))
+      .map((r) => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn nghỉ phép'))
       .sort((a, b) => Number(b.canCurrentUserAct) - Number(a.canCurrentUserAct));
 
-    res.json(decoratedLeaves);
+    return res.json(decoratedLeaves);
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('[Leave getAllPendingLeaves]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Phê duyệt đơn nghỉ phép:
-// - Cấp 1 (Trưởng nhóm): 'Pending' -> 'Pending_Manager'
-// - Cấp 2 (Trưởng phòng): 'Pending_Manager' -> 'Approved' (Hoàn tất & đồng bộ Attendance)
-// - Fallback BGĐ: Chỉ khi phòng ban khuyết Trưởng phòng (hoặc đơn của chính Trưởng phòng) -> 'Approved'
 exports.approveLeave = async (req, res) => {
   try {
-    const { id } = req.params;
+    const leaveId = parsePositiveIntId(req.params.id);
+    if (!leaveId) {
+      return res.status(400).json({ message: 'Mã đơn nghỉ phép không hợp lệ' });
+    }
+
     const roleInfo = getUserRoleInfo(req.user);
-
-    const leave = await Leave.findByPk(id, {
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
-    });
-
-    if (!leave) return res.status(404).json({ message: 'Không tìm thấy đơn xin nghỉ' });
-
     const directory = await buildApproverDirectory();
-    const stageCheck = evaluateStagePermission(leave, roleInfo, req.user.id, directory, 'Đơn xin nghỉ phép');
-    if (!stageCheck.allowed) {
-      return res.status(stageCheck.httpStatus).json({ message: stageCheck.message });
-    }
 
-    const io = req.app.get('io');
-    const startStr = new Date(leave.startDate).toLocaleDateString('vi-VN');
-    const endStr = new Date(leave.endDate).toLocaleDateString('vi-VN');
-    let messageResult = '';
-
-    if (stageCheck.stage === 'TIER_1_TEAM_LEAD') {
-      await leave.update({
-        status: 'Pending_Manager',
-        teamLeadApprovedBy: req.user.id,
-        teamLeadApprovedAt: new Date()
+    const { leave, employee, stageCheck, messageResult } = await sequelize.transaction(async (t) => {
+      const lockedLeave = await Leave.findByPk(leaveId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE
       });
-
-      if (io) {
-        io.to('admin_room').emit('leave_status_updated', {
-          title: 'Đơn nghỉ phép chờ Trưởng phòng duyệt (Cấp 2)',
-          message: `Trưởng nhóm đã duyệt Cấp 1 đơn của ${leave.employee?.fullName}. Đang chờ Trưởng phòng phê duyệt hoàn tất.`,
-          leave
-        });
-        io.to(leave.employeeId.toString()).emit('leave_status_updated', {
-          title: 'Đơn nghỉ đã qua Trưởng nhóm (Cấp 1)',
-          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} đã được Trưởng nhóm duyệt, đang chuyển lên Trưởng phòng phê duyệt hoàn tất.`,
-          leave
-        });
+      if (!lockedLeave) {
+        throw createHttpError(404, 'Không tìm thấy đơn xin nghỉ');
       }
 
-      messageResult = 'Trưởng nhóm đã duyệt thành công (Cấp 1), chuyển tiếp lên Trưởng phòng (Cấp 2)';
-
-    } else if (stageCheck.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
-      await leave.update({
-        status: 'Approved',
-        managerApprovedBy: req.user.id,
-        managerApprovedAt: new Date(),
-        approvedBy: req.user.id
+      const emp = await Employee.findByPk(lockedLeave.employeeId, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t
       });
 
-      await syncApprovedLeaveToAttendance(leave);
-
-      if (io) {
-        io.to('admin_room').emit('leave_status_updated', {
-          title: 'Đơn nghỉ phép đã được Trưởng phòng duyệt hoàn tất',
-          message: `Trưởng phòng đã phê duyệt hoàn tất đơn nghỉ phép của ${leave.employee?.fullName} (BGĐ xem theo dõi).`,
-          leave
-        });
-        io.to(leave.employeeId.toString()).emit('leave_status_updated', {
-          title: 'Đơn xin nghỉ đã được Trưởng phòng phê duyệt hoàn tất',
-          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã được Trưởng phòng phê duyệt hoàn tất.`,
-          leave
-        });
+      const leaveWithEmp = { ...lockedLeave.toJSON(), employee: emp ? emp.toJSON() : null };
+      const check = evaluateStagePermission(leaveWithEmp, roleInfo, req.user.id, directory, 'Đơn xin nghỉ phép');
+      if (!check.allowed) {
+        throw createHttpError(check.httpStatus, check.message);
       }
 
-      messageResult = 'Trưởng phòng đã phê duyệt hoàn tất đơn nghỉ phép (Cấp 2)';
-
-    } else if (stageCheck.stage === 'FALLBACK_BGD_FINAL') {
-      await leave.update({
-        status: 'Approved',
-        approvedBy: req.user.id
-      });
-
-      await syncApprovedLeaveToAttendance(leave);
-
-      if (io) {
-        io.to(leave.employeeId.toString()).emit('leave_status_updated', {
-          title: 'Đơn xin nghỉ đã được Ban Giám Đốc phê duyệt',
-          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã được Ban Giám Đốc phê duyệt hoàn tất.`,
-          leave
-        });
+      let msg = '';
+      if (check.stage === 'TIER_1_TEAM_LEAD') {
+        await lockedLeave.update(
+          {
+            status: 'Pending_Manager',
+            teamLeadApprovedBy: req.user.id,
+            teamLeadApprovedAt: new Date()
+          },
+          { transaction: t }
+        );
+        msg = 'Trưởng nhóm đã duyệt thành công (Cấp 1), chuyển tiếp lên Trưởng phòng (Cấp 2)';
+      } else if (check.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
+        await lockedLeave.update(
+          {
+            status: 'Approved',
+            managerApprovedBy: req.user.id,
+            managerApprovedAt: new Date(),
+            approvedBy: req.user.id
+          },
+          { transaction: t }
+        );
+        await syncApprovedLeaveToAttendance(lockedLeave, t);
+        msg = 'Trưởng phòng đã phê duyệt hoàn tất đơn nghỉ phép (Cấp 2)';
+      } else if (check.stage === 'FALLBACK_BGD_FINAL') {
+        await lockedLeave.update(
+          {
+            status: 'Approved',
+            approvedBy: req.user.id
+          },
+          { transaction: t }
+        );
+        await syncApprovedLeaveToAttendance(lockedLeave, t);
+        msg = check.isFallback
+          ? 'Ban Giám Đốc đã phê duyệt thay thành công (do phòng ban khuyết Trưởng phòng)'
+          : 'Ban Giám Đốc đã phê duyệt hoàn tất đơn nghỉ phép';
       }
 
-      messageResult = stageCheck.isFallback
-        ? 'Ban Giám Đốc đã phê duyệt thay thành công (do phòng ban khuyết Trưởng phòng)'
-        : 'Ban Giám Đốc đã phê duyệt hoàn tất đơn nghỉ phép';
-    }
-
-    res.json({ message: messageResult, leave });
-  } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
-  }
-};
-
-exports.rejectLeave = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { reason: rejectionReason } = req.body || {};
-    const roleInfo = getUserRoleInfo(req.user);
-
-    const leave = await Leave.findByPk(id, {
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
-    });
-
-    if (!leave) return res.status(404).json({ message: 'Không tìm thấy đơn xin nghỉ' });
-
-    const directory = await buildApproverDirectory();
-    const stageCheck = evaluateStagePermission(leave, roleInfo, req.user.id, directory, 'Đơn xin nghỉ phép');
-    if (!stageCheck.allowed) {
-      return res.status(stageCheck.httpStatus).json({ message: stageCheck.message });
-    }
-
-    await leave.update({
-      status: 'Rejected',
-      approvedBy: req.user.id,
-      rejectionReason: rejectionReason || 'Cấp quản lý từ chối đơn'
+      return { leave: lockedLeave, employee: emp, stageCheck: check, messageResult: msg };
     });
 
     const io = req.app.get('io');
     if (io) {
       const startStr = new Date(leave.startDate).toLocaleDateString('vi-VN');
       const endStr = new Date(leave.endDate).toLocaleDateString('vi-VN');
-      io.to(leave.employeeId.toString()).emit('leave_status_updated', {
+      const leavePayload = { ...leave.toJSON(), employee: employee ? employee.toJSON() : null };
+
+      if (stageCheck.stage === 'TIER_1_TEAM_LEAD') {
+        io.to('admin_room').emit('leave_status_updated', {
+          title: 'Đơn nghỉ phép chờ Trưởng phòng duyệt (Cấp 2)',
+          message: `Trưởng nhóm đã duyệt Cấp 1 đơn của ${employee?.fullName || 'nhân viên'}. Đang chờ Trưởng phòng phê duyệt hoàn tất.`,
+          leave: leavePayload
+        });
+        io.to(String(leave.employeeId)).emit('leave_status_updated', {
+          title: 'Đơn nghỉ đã qua Trưởng nhóm (Cấp 1)',
+          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} đã được Trưởng nhóm duyệt, đang chuyển lên Trưởng phòng phê duyệt hoàn tất.`,
+          leave: leavePayload
+        });
+      } else if (stageCheck.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
+        io.to('admin_room').emit('leave_status_updated', {
+          title: 'Đơn nghỉ phép đã được Trưởng phòng duyệt hoàn tất',
+          message: `Trưởng phòng đã phê duyệt hoàn tất đơn nghỉ phép của ${employee?.fullName || 'nhân viên'} (BGĐ xem theo dõi).`,
+          leave: leavePayload
+        });
+        io.to(String(leave.employeeId)).emit('leave_status_updated', {
+          title: 'Đơn xin nghỉ đã được Trưởng phòng phê duyệt hoàn tất',
+          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã được Trưởng phòng phê duyệt hoàn tất.`,
+          leave: leavePayload
+        });
+      } else if (stageCheck.stage === 'FALLBACK_BGD_FINAL') {
+        io.to(String(leave.employeeId)).emit('leave_status_updated', {
+          title: 'Đơn xin nghỉ đã được Ban Giám Đốc phê duyệt',
+          message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã được Ban Giám Đốc phê duyệt hoàn tất.`,
+          leave: leavePayload
+        });
+      }
+    }
+
+    return res.json({ message: messageResult, leave });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Leave approveLeave]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
+  }
+};
+
+exports.rejectLeave = async (req, res) => {
+  try {
+    const leaveId = parsePositiveIntId(req.params.id);
+    if (!leaveId) {
+      return res.status(400).json({ message: 'Mã đơn nghỉ phép không hợp lệ' });
+    }
+
+    const cleanRejectionReason = sanitizeText(req.body?.reason, 'Cấp quản lý từ chối đơn');
+    const roleInfo = getUserRoleInfo(req.user);
+    const directory = await buildApproverDirectory();
+
+    const leave = await sequelize.transaction(async (t) => {
+      const lockedLeave = await Leave.findByPk(leaveId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (!lockedLeave) {
+        throw createHttpError(404, 'Không tìm thấy đơn xin nghỉ');
+      }
+
+      const emp = await Employee.findByPk(lockedLeave.employeeId, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t
+      });
+
+      const leaveWithEmp = { ...lockedLeave.toJSON(), employee: emp ? emp.toJSON() : null };
+      const stageCheck = evaluateStagePermission(leaveWithEmp, roleInfo, req.user.id, directory, 'Đơn xin nghỉ phép');
+      if (!stageCheck.allowed) {
+        throw createHttpError(stageCheck.httpStatus, stageCheck.message);
+      }
+
+      await lockedLeave.update(
+        {
+          status: 'Rejected',
+          approvedBy: req.user.id,
+          rejectionReason: cleanRejectionReason
+        },
+        { transaction: t }
+      );
+
+      return lockedLeave;
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      const startStr = new Date(leave.startDate).toLocaleDateString('vi-VN');
+      const endStr = new Date(leave.endDate).toLocaleDateString('vi-VN');
+      io.to(String(leave.employeeId)).emit('leave_status_updated', {
         title: 'Đơn xin nghỉ bị từ chối',
-        message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã bị từ chối. ${rejectionReason ? `Lý do: ${rejectionReason}` : ''}`,
+        message: `Đơn xin nghỉ từ ${startStr} đến ${endStr} của bạn đã bị từ chối. Lý do: ${cleanRejectionReason}`,
         leave
       });
     }
 
-    res.json({ message: 'Đã từ chối đơn nghỉ phép', leave });
+    return res.json({ message: 'Đã từ chối đơn nghỉ phép', leave });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Leave rejectLeave]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
 exports.cancelLeave = async (req, res) => {
   try {
-    const { id } = req.params;
-    const leave = await Leave.findByPk(id);
-
-    if (!leave) {
-      return res.status(404).json({ message: 'Không tìm thấy đơn xin nghỉ phép' });
+    const leaveId = parsePositiveIntId(req.params.id);
+    if (!leaveId) {
+      return res.status(400).json({ message: 'Mã đơn nghỉ phép không hợp lệ' });
     }
 
-    if (leave.employeeId !== req.user.id) {
-      return res.status(403).json({ message: 'Bạn chỉ có thể hủy đơn xin nghỉ phép của chính mình' });
-    }
-
-    if (!IN_PROGRESS_STATUSES.includes(leave.status)) {
-      return res.status(400).json({
-        message: 'Chỉ có thể hủy đơn đang chờ phê duyệt. Đơn đã được duyệt hoàn tất hoặc đã bị từ chối không thể tự hủy.'
+    await sequelize.transaction(async (t) => {
+      const leave = await Leave.findByPk(leaveId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE
       });
-    }
 
-    await leave.destroy();
-    res.json({ message: 'Đã hủy đơn xin nghỉ phép thành công' });
+      if (!leave) {
+        throw createHttpError(404, 'Không tìm thấy đơn xin nghỉ phép');
+      }
+
+      if (String(leave.employeeId) !== String(req.user.id)) {
+        throw createHttpError(403, 'Bạn chỉ có thể hủy đơn xin nghỉ phép của chính mình');
+      }
+
+      if (!IN_PROGRESS_STATUSES.includes(leave.status)) {
+        throw createHttpError(
+          400,
+          'Chỉ có thể hủy đơn đang chờ phê duyệt. Đơn đã được duyệt hoàn tất hoặc đã bị từ chối không thể tự hủy.'
+        );
+      }
+
+      await leave.destroy({ transaction: t });
+    });
+
+    return res.json({ message: 'Đã hủy đơn xin nghỉ phép thành công' });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Leave cancelLeave]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
@@ -780,70 +930,125 @@ exports.getMyExplanations = async (req, res) => {
     if (isPaginated) {
       queryOptions.limit = limit;
       queryOptions.offset = offset;
+      queryOptions.distinct = true;
       const { count, rows } = await AttendanceExplanation.findAndCountAll(queryOptions);
-      const enriched = rows.map(r => attachNextApproverMeta(r.toJSON(), myDept, directory));
+      const enriched = rows.map((r) => attachNextApproverMeta(r.toJSON(), myDept, directory));
       return formatPaginatedResponse(res, count, enriched, page, limit);
     }
 
+    queryOptions.limit = UNPAGINATED_SAFETY_LIMIT;
     const explanations = await AttendanceExplanation.findAll(queryOptions);
-    res.json(explanations.map(r => attachNextApproverMeta(r.toJSON(), myDept, directory)));
+    return res.json(explanations.map((r) => attachNextApproverMeta(r.toJSON(), myDept, directory)));
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('[Explanation getMyExplanations]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
 exports.createExplanation = async (req, res) => {
   try {
     const { date, type, reason } = req.body;
-    if (!date || !type || !reason || !String(reason).trim()) {
+    if (!date || !type || typeof reason !== 'string' || !reason.trim()) {
       return res.status(400).json({ message: 'Vui lòng cung cấp đầy đủ ngày, loại giải trình và lý do' });
     }
-    const roleInfo = getUserRoleInfo(req.user);
 
-    if (date) {
-      const monthStr = date.substring(0, 7);
+    const cleanDate = String(date).trim();
+    if (!isValidDateStr(cleanDate)) {
+      return res.status(400).json({ message: 'Định dạng ngày giải trình không hợp lệ (yêu cầu YYYY-MM-DD)' });
+    }
+
+    const cleanType = String(type).trim();
+    if (!VALID_EXPLANATION_TYPES.has(cleanType)) {
+      return res.status(400).json({ message: 'Loại giải trình không hợp lệ (chỉ hỗ trợ Late, Missing_Punch, Leave_Early)' });
+    }
+
+    const cleanReason = sanitizeText(reason, '');
+    const roleInfo = getUserRoleInfo(req.user);
+    const initialStatus = getInitialApprovalStatus(roleInfo);
+
+    const [y, m] = cleanDate.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    const padMonth = String(m).padStart(2, '0');
+    const monthStart = `${y}-${padMonth}-01`;
+    const monthEnd = `${y}-${padMonth}-${String(lastDay).padStart(2, '0')}`;
+
+    // Bọc Transaction + khóa dòng Employee: dùng Op.between (tận dụng index DATE) & chống tạo trùng ngày / vượt 3 lần/tháng
+    const { explanation, employee } = await sequelize.transaction(async (t) => {
+      const lockedEmp = await Employee.findByPk(req.user.id, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (!lockedEmp) {
+        throw createHttpError(404, 'Không tìm thấy thông tin nhân viên');
+      }
+
+      const duplicateSameDay = await AttendanceExplanation.findOne({
+        where: {
+          employeeId: req.user.id,
+          date: cleanDate,
+          status: { [Op.in]: [...IN_PROGRESS_STATUSES, 'Approved'] }
+        },
+        attributes: ['id', 'status'],
+        transaction: t
+      });
+      if (duplicateSameDay) {
+        throw createHttpError(
+          400,
+          `Bạn đã có một đơn giải trình cho ngày ${cleanDate} đang chờ duyệt hoặc đã được phê duyệt.`
+        );
+      }
+
       const explanationCount = await AttendanceExplanation.count({
         where: {
           employeeId: req.user.id,
-          date: {
-            [Op.startsWith]: monthStr
-          }
-        }
+          date: { [Op.between]: [monthStart, monthEnd] }
+        },
+        transaction: t
       });
 
-      if (explanationCount >= 3) {
-        return res.status(400).json({ message: 'Bạn đã vượt quá giới hạn 3 lần kiến nghị giải trình trong tháng này.' });
+      if (explanationCount >= MAX_MONTHLY_EXPLANATIONS) {
+        throw createHttpError(
+          400,
+          `Bạn đã vượt quá giới hạn ${MAX_MONTHLY_EXPLANATIONS} lần kiến nghị giải trình trong tháng này.`
+        );
       }
-    }
 
-    const initialStatus = getInitialApprovalStatus(roleInfo);
+      const created = await AttendanceExplanation.create(
+        {
+          employeeId: req.user.id,
+          date: cleanDate,
+          type: cleanType,
+          reason: cleanReason,
+          status: initialStatus
+        },
+        { transaction: t }
+      );
 
-    const explanation = await AttendanceExplanation.create({
-      employeeId: req.user.id,
-      date,
-      type,
-      reason,
-      status: initialStatus
+      return { explanation: created, employee: lockedEmp };
     });
 
-    const employee = await Employee.findByPk(req.user.id, { attributes: ['fullName', 'department'] });
     const displayName = employee?.fullName || req.user.username || 'Nhân viên';
 
     const io = req.app.get('io');
     if (io) {
       io.to('admin_room').emit('new_explanation_request', {
         title: 'Giải trình chấm công mới',
-        message: `Nhân viên ${displayName} (${employee?.department || 'Chưa phân phòng'}) vừa gửi đơn giải trình chấm công ngày ${date}.`,
+        message: `Nhân viên ${displayName} (${employee?.department || 'Chưa phân phòng'}) vừa gửi đơn giải trình chấm công ngày ${cleanDate}.`,
         explanation
       });
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Gửi giải trình thành công, đang chờ cấp quản lý trực tiếp duyệt',
       explanation
     });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Explanation createExplanation]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
@@ -851,7 +1056,7 @@ exports.getAllPendingExplanations = async (req, res) => {
   try {
     const roleInfo = getUserRoleInfo(req.user);
     let whereCondition = {};
-    let employeeWhere = { isDeleted: false };
+    const employeeWhere = { isDeleted: false };
 
     if (roleInfo.isAdmin || roleInfo.isHR) {
       whereCondition = {
@@ -883,7 +1088,8 @@ exports.getAllPendingExplanations = async (req, res) => {
           model: Employee,
           as: 'employee',
           attributes: ['id', 'fullName', 'code', 'department'],
-          where: employeeWhere
+          where: employeeWhere,
+          required: true
         },
         ...APPROVAL_INCLUDES
       ],
@@ -895,175 +1101,217 @@ exports.getAllPendingExplanations = async (req, res) => {
     if (isPaginated) {
       queryOptions.limit = limit;
       queryOptions.offset = offset;
+      queryOptions.distinct = true;
       const { count, rows } = await AttendanceExplanation.findAndCountAll(queryOptions);
       const decoratedRows = rows
-        .map(r => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn giải trình chấm công'))
+        .map((r) => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn giải trình chấm công'))
         .sort((a, b) => Number(b.canCurrentUserAct) - Number(a.canCurrentUserAct));
       return formatPaginatedResponse(res, count, decoratedRows, page, limit);
     }
 
+    queryOptions.limit = UNPAGINATED_SAFETY_LIMIT;
     const explanations = await AttendanceExplanation.findAll(queryOptions);
     const decoratedExplanations = explanations
-      .map(r => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn giải trình chấm công'))
+      .map((r) => attachNextApproverMeta(r.toJSON(), r.employee?.department, directory, roleInfo, req.user.id, 'Đơn giải trình chấm công'))
       .sort((a, b) => Number(b.canCurrentUserAct) - Number(a.canCurrentUserAct));
 
-    res.json(decoratedExplanations);
+    return res.json(decoratedExplanations);
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    console.error('[Explanation getAllPendingExplanations]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
-// Phê duyệt giải trình chấm công:
-// - Cấp 1 (Trưởng nhóm): 'Pending' -> 'Pending_Manager'
-// - Cấp 2 (Trưởng phòng): 'Pending_Manager' -> 'Approved' (Hoàn tất & cập nhật bảng Attendance)
-// - Fallback BGĐ: Chỉ khi phòng khuyết Trưởng phòng (hoặc đơn của chính Trưởng phòng) -> 'Approved'
 exports.approveExplanation = async (req, res) => {
   try {
-    const { id } = req.params;
+    const expId = parsePositiveIntId(req.params.id);
+    if (!expId) {
+      return res.status(400).json({ message: 'Mã đơn giải trình không hợp lệ' });
+    }
+
     const { checkInTime, checkOutTime } = req.body || {};
     const roleInfo = getUserRoleInfo(req.user);
+    const directory = await buildApproverDirectory();
 
-    const explanation = await AttendanceExplanation.findByPk(id, {
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
+    const { explanation, employee, stageCheck, messageResult } = await sequelize.transaction(async (t) => {
+      const lockedExp = await AttendanceExplanation.findByPk(expId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (!lockedExp) {
+        throw createHttpError(404, 'Không tìm thấy giải trình');
+      }
+
+      const emp = await Employee.findByPk(lockedExp.employeeId, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t
+      });
+
+      const expWithEmp = { ...lockedExp.toJSON(), employee: emp ? emp.toJSON() : null };
+      const check = evaluateStagePermission(expWithEmp, roleInfo, req.user.id, directory, 'Đơn giải trình chấm công');
+      if (!check.allowed) {
+        throw createHttpError(check.httpStatus, check.message);
+      }
+
+      const normalizedIn = normalizePunchDateTime(checkInTime, lockedExp.date);
+      const normalizedOut = normalizePunchDateTime(checkOutTime, lockedExp.date);
+      let msg = '';
+
+      if (check.stage === 'TIER_1_TEAM_LEAD') {
+        const updatePayload = {
+          status: 'Pending_Manager',
+          teamLeadApprovedBy: req.user.id,
+          teamLeadApprovedAt: new Date()
+        };
+        if (normalizedIn) updatePayload.proposedCheckIn = normalizedIn;
+        if (normalizedOut) updatePayload.proposedCheckOut = normalizedOut;
+
+        await lockedExp.update(updatePayload, { transaction: t });
+        msg = 'Trưởng nhóm đã duyệt thành công (Cấp 1), chuyển tiếp lên Trưởng phòng (Cấp 2)';
+      } else if (check.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
+        const finalCheckIn = normalizedIn || lockedExp.proposedCheckIn || null;
+        const finalCheckOut = normalizedOut || lockedExp.proposedCheckOut || null;
+
+        await lockedExp.update(
+          {
+            status: 'Approved',
+            managerApprovedBy: req.user.id,
+            managerApprovedAt: new Date(),
+            approvedBy: req.user.id,
+            proposedCheckIn: finalCheckIn,
+            proposedCheckOut: finalCheckOut
+          },
+          { transaction: t }
+        );
+
+        await syncApprovedExplanationToAttendance(lockedExp, finalCheckIn, finalCheckOut, t);
+        msg = 'Trưởng phòng đã phê duyệt hoàn tất đơn giải trình (Cấp 2) và đồng bộ chấm công';
+      } else if (check.stage === 'FALLBACK_BGD_FINAL') {
+        const finalCheckIn = normalizedIn || lockedExp.proposedCheckIn || null;
+        const finalCheckOut = normalizedOut || lockedExp.proposedCheckOut || null;
+
+        await lockedExp.update(
+          {
+            status: 'Approved',
+            approvedBy: req.user.id,
+            proposedCheckIn: finalCheckIn,
+            proposedCheckOut: finalCheckOut
+          },
+          { transaction: t }
+        );
+
+        await syncApprovedExplanationToAttendance(lockedExp, finalCheckIn, finalCheckOut, t);
+        msg = check.isFallback
+          ? 'Ban Giám Đốc đã phê duyệt thay thành công (do phòng ban khuyết Trưởng phòng) và đồng bộ chấm công'
+          : 'Ban Giám Đốc đã phê duyệt hoàn tất đơn giải trình và đồng bộ chấm công';
+      }
+
+      return { explanation: lockedExp, employee: emp, stageCheck: check, messageResult: msg };
     });
 
-    if (!explanation) return res.status(404).json({ message: 'Không tìm thấy giải trình' });
-
-    const directory = await buildApproverDirectory();
-    const stageCheck = evaluateStagePermission(explanation, roleInfo, req.user.id, directory, 'Đơn giải trình chấm công');
-    if (!stageCheck.allowed) {
-      return res.status(stageCheck.httpStatus).json({ message: stageCheck.message });
-    }
-
-    const normalizedIn = normalizePunchDateTime(checkInTime, explanation.date);
-    const normalizedOut = normalizePunchDateTime(checkOutTime, explanation.date);
-
     const io = req.app.get('io');
-    let messageResult = '';
+    if (io) {
+      const expPayload = { ...explanation.toJSON(), employee: employee ? employee.toJSON() : null };
 
-    if (stageCheck.stage === 'TIER_1_TEAM_LEAD') {
-      const updatePayload = {
-        status: 'Pending_Manager',
-        teamLeadApprovedBy: req.user.id,
-        teamLeadApprovedAt: new Date()
-      };
-      if (normalizedIn) updatePayload.proposedCheckIn = normalizedIn;
-      if (normalizedOut) updatePayload.proposedCheckOut = normalizedOut;
-
-      await explanation.update(updatePayload);
-
-      if (io) {
+      if (stageCheck.stage === 'TIER_1_TEAM_LEAD') {
         io.to('admin_room').emit('explanation_status_updated', {
           title: 'Giải trình chờ Trưởng phòng duyệt (Cấp 2)',
-          message: `Trưởng nhóm đã duyệt Cấp 1 giải trình ngày ${explanation.date} của ${explanation.employee?.fullName}. Đang chờ Trưởng phòng duyệt hoàn tất.`,
-          explanation
+          message: `Trưởng nhóm đã duyệt Cấp 1 giải trình ngày ${explanation.date} của ${employee?.fullName || 'nhân viên'}. Đang chờ Trưởng phòng duyệt hoàn tất.`,
+          explanation: expPayload
         });
-        io.to(explanation.employeeId.toString()).emit('explanation_status_updated', {
+        io.to(String(explanation.employeeId)).emit('explanation_status_updated', {
           title: 'Giải trình đã qua Trưởng nhóm (Cấp 1)',
           message: `Đơn giải trình ngày ${explanation.date} đã được Trưởng nhóm duyệt, đang chuyển tiếp lên Trưởng phòng phê duyệt hoàn tất.`,
-          explanation
+          explanation: expPayload
         });
-      }
-
-      messageResult = 'Trưởng nhóm đã duyệt thành công (Cấp 1), chuyển tiếp lên Trưởng phòng (Cấp 2)';
-
-    } else if (stageCheck.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
-      const finalCheckIn = normalizedIn || explanation.proposedCheckIn || null;
-      const finalCheckOut = normalizedOut || explanation.proposedCheckOut || null;
-
-      await explanation.update({
-        status: 'Approved',
-        managerApprovedBy: req.user.id,
-        managerApprovedAt: new Date(),
-        approvedBy: req.user.id,
-        proposedCheckIn: finalCheckIn,
-        proposedCheckOut: finalCheckOut
-      });
-
-      await syncApprovedExplanationToAttendance(explanation, finalCheckIn, finalCheckOut);
-
-      if (io) {
+      } else if (stageCheck.stage === 'TIER_2_DEPT_MANAGER_FINAL') {
         io.to('admin_room').emit('explanation_status_updated', {
           title: 'Giải trình đã được Trưởng phòng duyệt hoàn tất',
-          message: `Trưởng phòng đã phê duyệt hoàn tất giải trình ngày ${explanation.date} của ${explanation.employee?.fullName} (BGĐ xem theo dõi).`,
-          explanation
+          message: `Trưởng phòng đã phê duyệt hoàn tất giải trình ngày ${explanation.date} của ${employee?.fullName || 'nhân viên'} (BGĐ xem theo dõi).`,
+          explanation: expPayload
         });
-        io.to(explanation.employeeId.toString()).emit('explanation_status_updated', {
+        io.to(String(explanation.employeeId)).emit('explanation_status_updated', {
           title: 'Đơn giải trình đã được Trưởng phòng phê duyệt hoàn tất',
           message: `Đơn giải trình ngày ${explanation.date} của bạn đã được Trưởng phòng phê duyệt hoàn tất và cập nhật vào bảng chấm công.`,
-          explanation
+          explanation: expPayload
         });
-      }
-
-      messageResult = 'Trưởng phòng đã phê duyệt hoàn tất đơn giải trình (Cấp 2) và đồng bộ chấm công';
-
-    } else if (stageCheck.stage === 'FALLBACK_BGD_FINAL') {
-      const finalCheckIn = normalizedIn || explanation.proposedCheckIn || null;
-      const finalCheckOut = normalizedOut || explanation.proposedCheckOut || null;
-
-      await explanation.update({
-        status: 'Approved',
-        approvedBy: req.user.id,
-        proposedCheckIn: finalCheckIn,
-        proposedCheckOut: finalCheckOut
-      });
-
-      await syncApprovedExplanationToAttendance(explanation, finalCheckIn, finalCheckOut);
-
-      if (io) {
-        io.to(explanation.employeeId.toString()).emit('explanation_status_updated', {
+      } else if (stageCheck.stage === 'FALLBACK_BGD_FINAL') {
+        io.to(String(explanation.employeeId)).emit('explanation_status_updated', {
           title: 'Đơn giải trình đã được Ban Giám Đốc phê duyệt hoàn tất',
           message: `Đơn giải trình ngày ${explanation.date} của bạn đã được Ban Giám Đốc phê duyệt và cập nhật vào bảng chấm công.`,
-          explanation
+          explanation: expPayload
         });
       }
-
-      messageResult = stageCheck.isFallback
-        ? 'Ban Giám Đốc đã phê duyệt thay thành công (do phòng ban khuyết Trưởng phòng) và đồng bộ chấm công'
-        : 'Ban Giám Đốc đã phê duyệt hoàn tất đơn giải trình và đồng bộ chấm công';
     }
 
-    res.json({ message: messageResult, explanation });
+    return res.json({ message: messageResult, explanation });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Explanation approveExplanation]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
 
 exports.rejectExplanation = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { reason: rejectionReason } = req.body || {};
-    const roleInfo = getUserRoleInfo(req.user);
-
-    const explanation = await AttendanceExplanation.findByPk(id, {
-      include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName', 'department'] }]
-    });
-
-    if (!explanation) return res.status(404).json({ message: 'Không tìm thấy giải trình' });
-
-    const directory = await buildApproverDirectory();
-    const stageCheck = evaluateStagePermission(explanation, roleInfo, req.user.id, directory, 'Đơn giải trình chấm công');
-    if (!stageCheck.allowed) {
-      return res.status(stageCheck.httpStatus).json({ message: stageCheck.message });
+    const expId = parsePositiveIntId(req.params.id);
+    if (!expId) {
+      return res.status(400).json({ message: 'Mã đơn giải trình không hợp lệ' });
     }
 
-    await explanation.update({
-      status: 'Rejected',
-      approvedBy: req.user.id,
-      rejectionReason: rejectionReason || 'Cấp quản lý từ chối giải trình'
+    const cleanRejectionReason = sanitizeText(req.body?.reason, 'Cấp quản lý từ chối giải trình');
+    const roleInfo = getUserRoleInfo(req.user);
+    const directory = await buildApproverDirectory();
+
+    const explanation = await sequelize.transaction(async (t) => {
+      const lockedExp = await AttendanceExplanation.findByPk(expId, {
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (!lockedExp) {
+        throw createHttpError(404, 'Không tìm thấy giải trình');
+      }
+
+      const emp = await Employee.findByPk(lockedExp.employeeId, {
+        attributes: ['id', 'fullName', 'department'],
+        transaction: t
+      });
+
+      const expWithEmp = { ...lockedExp.toJSON(), employee: emp ? emp.toJSON() : null };
+      const stageCheck = evaluateStagePermission(expWithEmp, roleInfo, req.user.id, directory, 'Đơn giải trình chấm công');
+      if (!stageCheck.allowed) {
+        throw createHttpError(stageCheck.httpStatus, stageCheck.message);
+      }
+
+      await lockedExp.update(
+        {
+          status: 'Rejected',
+          approvedBy: req.user.id,
+          rejectionReason: cleanRejectionReason
+        },
+        { transaction: t }
+      );
+
+      return lockedExp;
     });
 
     const io = req.app.get('io');
     if (io) {
-      io.to(explanation.employeeId.toString()).emit('explanation_status_updated', {
+      io.to(String(explanation.employeeId)).emit('explanation_status_updated', {
         title: 'Đơn giải trình bị từ chối',
-        message: `Đơn giải trình ngày ${explanation.date} của bạn đã bị từ chối. ${rejectionReason ? `Lý do: ${rejectionReason}` : ''}`,
+        message: `Đơn giải trình ngày ${explanation.date} của bạn đã bị từ chối. Lý do: ${cleanRejectionReason}`,
         explanation
       });
     }
 
-    res.json({ message: 'Đã từ chối giải trình', explanation });
+    return res.json({ message: 'Đã từ chối giải trình', explanation });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi server', error: error.message });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error('[Explanation rejectExplanation]', error);
+    return res.status(500).json({ message: 'Lỗi server' });
   }
 };
