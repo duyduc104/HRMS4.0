@@ -1,12 +1,12 @@
-import { Bell, Search, Sun, Moon, Menu, Mic, Loader2, Download } from 'lucide-react';
+import { Bell, Search, Sun, Moon, Menu, Mic, Loader2, Download, Bot } from 'lucide-react';
 // import { LogOut, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { CommandPalette } from '../shared/CommandPalette';
-import { io } from 'socket.io-client';
 import { useThemeStore } from '../../stores/useThemeStore';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { useNotificationStore } from '../../stores/useNotificationStore';
 import { toast } from '../../stores/useToastStore';
 // import { Avatar } from '../ui/Avatar/Avatar';
 import api from '../../services/api';
@@ -19,7 +19,7 @@ interface TopbarProps {
 
 export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProps) {
   const { theme, setTheme, lang, setLang } = useThemeStore();
-  const { user, token } = useAuthStore();
+  const { user } = useAuthStore();
   // const { logout } = useAuthStore();
   const { i18n } = useTranslation();
   const navigate = useNavigate();
@@ -28,8 +28,7 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
   const [showNotifDropdown, setShowNotifDropdown] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [voicePaletteQuery, setVoicePaletteQuery] = useState('');
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const employeesRef = useRef<any[]>([]);
+  const { notifications, markAsRead, markAllAsRead, addNotification } = useNotificationStore();
   
   // Voice Smart Forms State
   const [isListening, setIsListening] = useState(false);
@@ -79,13 +78,9 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
   
   // const dropdownRef = useRef<HTMLDivElement>(null);
   const notifDropdownRef = useRef<HTMLDivElement>(null);
-  const backendUrl = import.meta.env.VITE_API_URL ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') : window.location.origin;
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      // if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-      //   setShowDropdown(false);
-      // }
       if (notifDropdownRef.current && !notifDropdownRef.current.contains(event.target as Node)) {
         setShowNotifDropdown(false);
       }
@@ -95,89 +90,20 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
   }, []);
 
   useEffect(() => {
-    // Lấy danh sách nhân viên 1 lần để map tên
-    api.get('/employees').then(res => {
-      employeesRef.current = res.data.data || res.data;
-    }).catch(console.error);
-  }, []);
-
-  useEffect(() => {
-    if (!token || !user) return;
-    
-    const socket = io(backendUrl, {
-      auth: { token }
-    });
-
-    // 1. Lắng nghe tin nhắn mới
-    socket.on('receive_message', (data: any) => {
-      if (data.senderId !== user.id?.toString()) {
-        const sender = employeesRef.current.find(e => e.id.toString() === data.senderId?.toString());
-        const senderName = sender ? sender.fullName : 'Đồng nghiệp';
-        
-        setNotifications(prev => [{
-          id: Date.now() + Math.random(),
-          type: 'chat',
-          title: `Tin nhắn mới từ ${senderName}`,
-          message: data.type === 'image' ? '[Hình ảnh]' : (data.content || '...'),
-          link: `/chat?userId=${data.senderId}`,
-          read: false,
-          time: new Date()
-        }, ...prev].slice(0, 10));
-      }
-    });
-
-    // 2. Lắng nghe cảnh báo bảo mật (Dành cho admin)
-    socket.on('new_access_log', (data: any) => {
-      const isAdmin = user.role === 'admin' || user.roles?.some((r: any) => (typeof r === 'string' ? r : r.name) === 'admin');
-      if (data.action === 'blocked' && isAdmin) {
-        setNotifications(prev => [{
-          id: Date.now() + Math.random(),
-          type: 'security',
-          title: 'Cảnh báo bảo mật',
-          message: `Nhân viên ${(data.employee || data.Employee)?.fullName || 'Unknown'} truy cập web cấm.`,
-          link: '/security',
-          read: false,
-          time: new Date()
-        }, ...prev].slice(0, 10));
-      }
-    });
-
-    // 3. Lắng nghe thông báo hệ thống chung (Họp, Công việc...)
-    socket.on('new_notification', (data: any) => {
-      setNotifications(prev => [{
-        id: Date.now() + Math.random(),
-        type: data.type || 'system',
-        title: data.title,
-        message: data.message,
-        link: data.link || '/',
-        read: false,
-        time: new Date()
-      }, ...prev].slice(0, 10));
-      toast.info(data.title, data.message);
-    });
-    
-    return () => {
-      socket.disconnect();
-    };
-  }, [token, user, backendUrl]);
-
-  useEffect(() => {
     const handleAddNotification = (e: any) => {
-      const { type, title, message, link } = e.detail;
-      setNotifications(prev => [{
-        id: Date.now() + Math.random(),
+      const { type, title, message, link, actionMeta } = e.detail || {};
+      addNotification({
         type: type || 'system',
         title,
         message,
         link: link || '/',
-        read: false,
-        time: new Date()
-      }, ...prev].slice(0, 10));
+        actionMeta,
+      });
     };
 
     window.addEventListener('add_notification', handleAddNotification);
     return () => window.removeEventListener('add_notification', handleAddNotification);
-  }, []);
+  }, [addNotification]);
 
   const toggleTheme = () => {
     setTheme(theme === 'dark' ? 'light' : 'dark');
@@ -394,7 +320,7 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
                 <span>Thông báo mới ({notifications.filter(n => !n.read).length})</span>
                 {notifications.length > 0 && (
                   <button 
-                    onClick={() => setNotifications(prev => prev.map(n => ({...n, read: true})))}
+                    onClick={() => markAllAsRead()}
                     className="text-xs text-brand-500 hover:underline font-normal"
                   >
                     Đánh dấu đã đọc
@@ -409,26 +335,49 @@ export function Topbar({ onToggleSidebar, sidebarCollapsed = false }: TopbarProp
                   </div>
                 ) : (
                   notifications.map(notif => (
-                    <button 
+                    <div
                       key={notif.id}
                       className={`w-full text-left px-4 py-3 border-b border-border hover:bg-surface-alt transition-colors flex items-start gap-3 ${!notif.read ? 'bg-brand-50/50 dark:bg-brand-900/10' : ''}`}
-                      onClick={() => {
-                        setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, read: true } : n));
-                        setShowNotifDropdown(false);
-                        if (notif.link && /^https?:\/\//i.test(notif.link)) {
-                          window.open(notif.link, '_blank', 'noopener,noreferrer');
-                        } else if (notif.link) {
-                          navigate(notif.link);
-                        }
-                      }}
                     >
-                      <div className="flex-1 min-w-0">
+                      <button
+                        type="button"
+                        className="flex-1 min-w-0 text-left"
+                        onClick={() => {
+                          markAsRead(notif.id);
+                          setShowNotifDropdown(false);
+                          if (notif.link && /^https?:\/\//i.test(notif.link)) {
+                            window.open(notif.link, '_blank', 'noopener,noreferrer');
+                          } else if (notif.link) {
+                            navigate(notif.link);
+                          }
+                        }}
+                      >
                         <p className={`text-sm whitespace-normal ${!notif.read ? 'font-semibold text-text-primary' : 'font-medium text-text-sec'}`}>{notif.title}</p>
                         <p className="text-xs text-text-muted whitespace-normal mt-0.5">{notif.message ? notif.message.replace(/ GMT\+\d{4} \([^)]+\)/g, '') : ''}</p>
-                        <p className="text-[10px] text-brand-500 mt-1.5 font-medium">{new Date(notif.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</p>
+                        <div className="flex items-center gap-3 mt-1.5">
+                          <span className="text-[10px] text-brand-500 font-medium">
+                            {new Date(notif.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                      </button>
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        {!notif.read && <div className="w-2 h-2 rounded-full bg-brand-500 mt-1"></div>}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            markAsRead(notif.id);
+                            setShowNotifDropdown(false);
+                            window.dispatchEvent(new CustomEvent('chatbot_execute_notification', { detail: notif }));
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-brand-50 text-brand-600 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 border border-brand-200 dark:border-brand-800 transition-colors"
+                          title="Nhờ Trợ lý AI mở chức năng và điền sẵn thông tin từ thông báo này"
+                        >
+                          <Bot className="w-3 h-3" />
+                          <span>AI xử lý</span>
+                        </button>
                       </div>
-                      {!notif.read && <div className="w-2 h-2 rounded-full bg-brand-500 mt-1.5 shrink-0"></div>}
-                    </button>
+                    </div>
                   ))
                 )}
               </div>

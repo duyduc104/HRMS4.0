@@ -20,6 +20,7 @@
 const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
 const Attendance = require('../../models/Attendance');
+const AttendanceExplanation = require('../../models/AttendanceExplanation');
 const Employee = require('../../models/Employee');
 const ExtensionHeartbeat = require('../../models/ExtensionHeartbeat');
 const Setting = require('../../models/Setting');
@@ -235,18 +236,33 @@ class AttendanceNotifierSubsystem {
       const startDate = `${currentYearStr}-${currentMonthStr}-01`;
       const endDate = `${currentYearStr}-${currentMonthStr}-${String(lastDay).padStart(2, '0')}`;
 
-      const monthStats = await Attendance.findAll({
-        where: {
-          employeeId: userId,
-          date: {
-            [Op.between]: [startDate, endDate]
+      const [monthStats, approvedExps] = await Promise.all([
+        Attendance.findAll({
+          where: {
+            employeeId: userId,
+            date: {
+              [Op.between]: [startDate, endDate]
+            }
           }
-        }
-      });
+        }),
+        AttendanceExplanation.findAll({
+          where: {
+            employeeId: userId,
+            status: 'Approved',
+            date: {
+              [Op.between]: [startDate, endDate]
+            }
+          },
+          attributes: ['date']
+        })
+      ]);
 
-      const lateCount = monthStats.filter(r => r.status === 'Late').length;
-      const absentCount = monthStats.filter(r => r.status === 'Absent').length;
-      const missingCheckoutCount = monthStats.filter(r => r.checkInTime && !r.checkOutTime && r.date < todayStrLocal).length;
+      const approvedExpDates = new Set(approvedExps.map((e) => String(e.date)));
+      const effectiveStats = monthStats.filter((r) => !approvedExpDates.has(String(r.date)));
+
+      const lateCount = effectiveStats.filter(r => r.status === 'Late').length;
+      const absentCount = effectiveStats.filter(r => r.status === 'Absent').length;
+      const missingCheckoutCount = effectiveStats.filter(r => r.checkInTime && !r.checkOutTime && r.date < todayStrLocal).length;
 
       if (lateCount >= 3 || absentCount >= 5 || missingCheckoutCount >= 3) {
         let warningReason = [];
@@ -256,13 +272,25 @@ class AttendanceNotifierSubsystem {
 
         const warningMsg = `Bạn đã ${warningReason.join(' và ')} trong tháng này!`;
 
+        const latestIssue = [...effectiveStats]
+          .filter(r => r.status === 'Late' || (r.checkInTime && !r.checkOutTime && r.date < todayStrLocal) || r.status === 'Absent')
+          .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+
+        const suggestedExplanationType = latestIssue
+          ? (latestIssue.status === 'Late' ? 'Late' : 'Missing_Punch')
+          : (lateCount > 0 ? 'Late' : 'Missing_Punch');
+
         // Gửi Realtime Socket
         if (io) {
           io.to(userId.toString()).emit('hrms_attendance_warning', {
             message: warningMsg,
             lateCount,
             absentCount,
-            missingCheckoutCount
+            missingCheckoutCount,
+            latestViolationDate: latestIssue?.date || todayStrLocal,
+            latestCheckInTime: latestIssue?.checkInTime || null,
+            latestCheckOutTime: latestIssue?.checkOutTime || null,
+            suggestedExplanationType
           });
         }
 

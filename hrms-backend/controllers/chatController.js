@@ -41,9 +41,37 @@ const sanitizeAiHistory = (history) => {
       const sanitized = {};
       if (typeof item.role === 'string') sanitized.role = item.role.slice(0, 32);
       if (typeof item.sender === 'string') sanitized.sender = item.sender.slice(0, 32);
+      if (typeof item.senderId === 'string') sanitized.senderId = item.senderId.slice(0, 32);
       if (typeof item.content === 'string') sanitized.content = item.content.slice(0, MAX_AI_HISTORY_ITEM_LENGTH);
       if (typeof item.text === 'string') sanitized.text = item.text.slice(0, MAX_AI_HISTORY_ITEM_LENGTH);
       return sanitized;
+    });
+};
+
+const MAX_AI_NOTIFICATIONS = 15;
+const sanitizeAiNotifications = (notifications) => {
+  if (!Array.isArray(notifications)) return [];
+  return notifications
+    .slice(0, MAX_AI_NOTIFICATIONS)
+    .filter((n) => n && typeof n === 'object')
+    .map((n) => {
+      const safeMeta = {};
+      if (n.actionMeta && typeof n.actionMeta === 'object') {
+        for (const [k, v] of Object.entries(n.actionMeta)) {
+          if (typeof v === 'string') safeMeta[k.slice(0, 40)] = v.slice(0, 300);
+          else if (typeof v === 'number' || typeof v === 'boolean') safeMeta[k.slice(0, 40)] = v;
+        }
+      }
+      return {
+        id: String(n.id ?? '').slice(0, 64),
+        type: String(n.type ?? 'system').slice(0, 32),
+        title: String(n.title ?? '').slice(0, 200),
+        message: String(n.message ?? '').slice(0, 500),
+        link: String(n.link ?? '').slice(0, 300),
+        read: Boolean(n.read),
+        time: String(n.time ?? '').slice(0, 64),
+        actionMeta: safeMeta
+      };
     });
 };
 
@@ -132,7 +160,8 @@ class ChatController {
         fileUrl,
         replyToId,
         history,
-        currentPath
+        currentPath,
+        notifications
       } = req.body;
 
       const targetReceiverId = String(receiverId || '').trim();
@@ -229,10 +258,11 @@ class ChatController {
         const userRoles = req.user.roles || [req.user.role];
         const safeHistory = sanitizeAiHistory(history);
         const safePath = typeof currentPath === 'string' ? currentPath.slice(0, 200) : '';
+        const safeNotifications = sanitizeAiNotifications(notifications);
 
         const runAIDirect = async () => {
           try {
-            const aiResponse = await handleAIQuery(currentUserId, cleanContent, userRoles, safeHistory, safePath);
+            const aiResponse = await handleAIQuery(currentUserId, cleanContent, userRoles, safeHistory, safePath, safeNotifications);
             const aiMsg = await Message.create({
               senderId: 'ai-bot',
               receiverId: currentUserId,
@@ -263,7 +293,8 @@ class ChatController {
             content: cleanContent,
             userRoles,
             history: safeHistory,
-            currentPath: safePath
+            currentPath: safePath,
+            notifications: safeNotifications
           }).then((job) => {
             // Nếu job vào queue sau khi đã timeout fallback thì hủy job để không trả lời 2 lần
             if (timedOut && job && typeof job.remove === 'function') {

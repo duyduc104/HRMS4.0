@@ -416,9 +416,13 @@ async function syncApprovedExplanationToAttendance(explanation, finalCheckIn, fi
 
   const defaultShiftIn = new Date(`${explanation.date}T08:00:00+07:00`);
   const defaultShiftOut = new Date(`${explanation.date}T17:00:00+07:00`);
+  const todayVN = getVietnamDate();
 
   if (attendance) {
     const updateData = { status: 'Present' };
+    if (explanation.reason && !attendance.explanationText) {
+      updateData.explanationText = explanation.reason;
+    }
     if (finalCheckIn) {
       updateData.checkInTime = finalCheckIn;
     } else if (!attendance.checkInTime) {
@@ -426,7 +430,10 @@ async function syncApprovedExplanationToAttendance(explanation, finalCheckIn, fi
     }
     if (finalCheckOut) {
       updateData.checkOutTime = finalCheckOut;
-    } else if (!attendance.checkOutTime && (explanation.type === 'Missing_Punch' || explanation.type === 'Leave_Early')) {
+    } else if (
+      !attendance.checkOutTime &&
+      (explanation.type === 'Missing_Punch' || explanation.type === 'Leave_Early' || explanation.date < todayVN)
+    ) {
       updateData.checkOutTime = defaultShiftOut;
     }
     await attendance.update(updateData, transaction ? { transaction } : undefined);
@@ -947,7 +954,7 @@ exports.getMyExplanations = async (req, res) => {
 
 exports.createExplanation = async (req, res) => {
   try {
-    const { date, type, reason } = req.body;
+    const { date, type, reason, proposedCheckIn, proposedCheckOut } = req.body;
     if (!date || !type || typeof reason !== 'string' || !reason.trim()) {
       return res.status(400).json({ message: 'Vui lòng cung cấp đầy đủ ngày, loại giải trình và lý do' });
     }
@@ -1014,15 +1021,43 @@ exports.createExplanation = async (req, res) => {
         );
       }
 
+      const parseOptionalProposedTime = (val, baseDateStr) => {
+        if (!val || typeof val !== 'string') return null;
+        const trimmed = val.trim();
+        if (!trimmed) return null;
+        // Hỗ trợ cả "HH:mm" (ghép với ngày giải trình theo giờ VN +07:00) lẫn chuỗi ISO datetime
+        if (/^\d{2}:\d{2}(:\d{2})?$/.test(trimmed)) {
+          const timePart = trimmed.length === 5 ? `${trimmed}:00` : trimmed;
+          const d = new Date(`${baseDateStr}T${timePart}+07:00`);
+          return Number.isNaN(d.getTime()) ? null : d;
+        }
+        const d = new Date(trimmed);
+        return Number.isNaN(d.getTime()) ? null : d;
+      };
+
+      const parsedProposedIn = parseOptionalProposedTime(proposedCheckIn, cleanDate);
+      const parsedProposedOut = parseOptionalProposedTime(proposedCheckOut, cleanDate);
+
       const created = await AttendanceExplanation.create(
         {
           employeeId: req.user.id,
           date: cleanDate,
           type: cleanType,
           reason: cleanReason,
-          status: initialStatus
+          status: initialStatus,
+          ...(parsedProposedIn ? { proposedCheckIn: parsedProposedIn } : {}),
+          ...(parsedProposedOut ? { proposedCheckOut: parsedProposedOut } : {})
         },
         { transaction: t }
+      );
+
+      // Đồng bộ nội dung giải trình sang dòng Attendance (nếu đã có) để Lịch & Bảng chấm công hiển thị nhất quán
+      await Attendance.update(
+        { explanationText: cleanReason },
+        {
+          where: { employeeId: req.user.id, date: cleanDate },
+          transaction: t
+        }
       );
 
       return { explanation: created, employee: lockedEmp };
@@ -1209,6 +1244,18 @@ exports.approveExplanation = async (req, res) => {
       return { explanation: lockedExp, employee: emp, stageCheck: check, messageResult: msg };
     });
 
+    // Nếu đơn giải trình đã được phê duyệt hoàn tất (Approved), xóa cache Redis của Analytics Dashboard để số lần đi muộn cập nhật ngay
+    if (explanation.status === 'Approved' && redisClient?.isReady) {
+      try {
+        const keys = await redisClient.keys('analytics:*');
+        if (Array.isArray(keys) && keys.length > 0) {
+          await redisClient.del(keys);
+        }
+      } catch (cacheErr) {
+        console.warn('[LeaveController] Failed to invalidate analytics cache:', cacheErr.message);
+      }
+    }
+
     const io = req.app.get('io');
     if (io) {
       const expPayload = { ...explanation.toJSON(), employee: employee ? employee.toJSON() : null };
@@ -1236,6 +1283,11 @@ exports.approveExplanation = async (req, res) => {
           explanation: expPayload
         });
       } else if (stageCheck.stage === 'FALLBACK_BGD_FINAL') {
+        io.to('admin_room').emit('explanation_status_updated', {
+          title: 'Giải trình đã được Ban Giám Đốc duyệt hoàn tất',
+          message: `Ban Giám Đốc đã phê duyệt hoàn tất giải trình ngày ${explanation.date} của ${employee?.fullName || 'nhân viên'}.`,
+          explanation: expPayload
+        });
         io.to(String(explanation.employeeId)).emit('explanation_status_updated', {
           title: 'Đơn giải trình đã được Ban Giám Đốc phê duyệt hoàn tất',
           message: `Đơn giải trình ngày ${explanation.date} của bạn đã được Ban Giám Đốc phê duyệt và cập nhật vào bảng chấm công.`,

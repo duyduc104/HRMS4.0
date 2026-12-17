@@ -43,12 +43,16 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 
 interface AttendanceRecord {
-  id: number;
+  id: number | string;
+  employeeId?: string | number;
   date: string;
   checkInTime: string | null;
   checkOutTime: string | null;
   status: string;
+  explanationStatus?: string | null;
+  explanationText?: string | null;
   employee?: {
+    id?: string | number;
     fullName: string;
     code: string;
     department?: string;
@@ -93,6 +97,7 @@ export function Attendance() {
   const [historyDays, setHistoryDays] = useState('');
   const [searchEmployee, setSearchEmployee] = useState('');
   const [myHistory, setMyHistory] = useState<AttendanceRecord[]>([]);
+  const [personalMonthHistory, setPersonalMonthHistory] = useState<AttendanceRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [viewMode, setViewMode] = useState<'table' | 'calendar'>('table');
 
@@ -145,6 +150,21 @@ export function Attendance() {
     }
   }, [shouldUseGps]);
 
+  const loadPersonalMonthHistory = useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const now = new Date();
+      const data = await attendanceServices.getEmployeeHistory(
+        String(user.id),
+        now.getFullYear(),
+        now.getMonth() + 1
+      );
+      setPersonalMonthHistory(data.records || []);
+    } catch (err) {
+      console.error('Error loading personal monthly calendar:', err);
+    }
+  }, [user?.id]);
+
   const loadMyHistory = useCallback(async () => {
     setIsLoadingHistory(true);
     try {
@@ -163,27 +183,49 @@ export function Attendance() {
     }
   }, [historyYear, historyMonth, historyDays]);
 
+  const loadWarnings = useCallback(async () => {
+    if (!isManager) return;
+    setIsLoadingWarnings(true);
+    try {
+      const res = await api.get('/attendance/warnings');
+      setWarnings(res.data.warnings || []);
+    } catch (err) {
+      console.error('Error loading warnings:', err);
+    } finally {
+      setIsLoadingWarnings(false);
+    }
+  }, [isManager]);
+
   useEffect(() => {
     loadMyHistory();
   }, [loadMyHistory]);
 
+  useEffect(() => {
+    loadPersonalMonthHistory();
+  }, [loadPersonalMonthHistory]);
+
   // Load warnings nếu là Quản lý/Admin
   useEffect(() => {
     if (isManager) {
-      const loadWarnings = async () => {
-        setIsLoadingWarnings(true);
-        try {
-          const res = await api.get('/attendance/warnings');
-          setWarnings(res.data.warnings || []);
-        } catch (err) {
-          console.error('Error loading warnings:', err);
-        } finally {
-          setIsLoadingWarnings(false);
-        }
-      };
       loadWarnings();
     }
-  }, [isManager]);
+  }, [isManager, loadWarnings]);
+
+  // Tự động đồng bộ lại lịch cá nhân, lịch sử & danh sách cảnh báo khi giải trình hoặc nghỉ phép được duyệt
+  useEffect(() => {
+    const handleSync = () => {
+      loadTodayAttendance();
+      loadPersonalMonthHistory();
+      loadMyHistory();
+      if (isManager) loadWarnings();
+    };
+    window.addEventListener('hrms_explanation_updated', handleSync);
+    window.addEventListener('hrms_leave_updated', handleSync);
+    return () => {
+      window.removeEventListener('hrms_explanation_updated', handleSync);
+      window.removeEventListener('hrms_leave_updated', handleSync);
+    };
+  }, [loadTodayAttendance, loadPersonalMonthHistory, loadMyHistory, loadWarnings, isManager]);
 
   const handleSendWarning = async (employeeId: number) => {
     try {
@@ -398,6 +440,9 @@ export function Attendance() {
       }
       setIsScanning(false);
       stopVideo();
+      loadPersonalMonthHistory();
+      loadMyHistory();
+      if (isManager) loadWarnings();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Chấm công thất bại');
     } finally {
@@ -812,7 +857,7 @@ export function Attendance() {
                   </span>
                 </div>
               </div>
-              <MiniAttendanceCalendar records={myHistory} />
+              <MiniAttendanceCalendar records={personalMonthHistory} />
             </div>
 
             {/* Card 3: GPS / Remote Status */}
@@ -1208,38 +1253,70 @@ export function Attendance() {
                     {
                       accessor: 'status',
                       label: 'Trạng thái',
-                      render: (item) => (
-                        <Badge
-                          variant={
-                            item.status === 'Present'
-                              ? 'active'
+                      render: (item: any) => {
+                        const todayIso = new Date().toLocaleDateString('en-CA');
+                        const itemDateStr = String(item.date || '').slice(0, 10);
+                        const isPastMissingOut = Boolean(
+                          item.checkInTime && !item.checkOutTime && itemDateStr < todayIso
+                        );
+                        if (isPastMissingOut) {
+                          return <Badge variant="pending">Thiếu giờ ra</Badge>;
+                        }
+                        return (
+                          <Badge
+                            variant={
+                              item.status === 'Present'
+                                ? 'active'
+                                : item.status === 'Leave'
+                                ? 'default'
+                                : 'danger'
+                            }
+                          >
+                            {item.status === 'Present'
+                              ? 'Đúng giờ'
+                              : item.status === 'Late'
+                              ? 'Đi trễ'
                               : item.status === 'Leave'
-                              ? 'default'
-                              : 'danger'
-                          }
-                        >
-                          {item.status === 'Present'
-                            ? 'Đúng giờ'
-                            : item.status === 'Late'
-                            ? 'Đi trễ'
-                            : item.status === 'Leave'
-                            ? 'Nghỉ phép'
-                            : item.status}
-                        </Badge>
-                      ),
+                              ? 'Nghỉ phép'
+                              : item.status}
+                          </Badge>
+                        );
+                      },
                     },
                     {
                       accessor: 'actions',
                       label: 'Giải trình',
                       render: (item: any) => {
-                        const isLeaveVirtual = String(item.id || '').startsWith('leave-');
+                        const isVirtual =
+                          String(item.id || '').startsWith('leave-') ||
+                          String(item.id || '').startsWith('exp-');
+                        if (isVirtual || item.explanationStatus === 'Approved') {
+                          return item.explanationStatus === 'Approved' ? (
+                            <Badge variant="active">Đã duyệt giải trình</Badge>
+                          ) : (
+                            <span className="text-xs text-text-muted">—</span>
+                          );
+                        }
+
+                        const todayIso = new Date().toLocaleDateString('en-CA');
+                        const itemDateStr = String(item.date || '').slice(0, 10);
                         const needsExplanation =
-                          !isLeaveVirtual &&
-                          (item.status === 'Late' ||
-                            item.status === 'Absent' ||
-                            (item.checkInTime && !item.checkOutTime));
-                        if (!needsExplanation)
+                          item.status === 'Late' ||
+                          item.status === 'Absent' ||
+                          (item.checkInTime && !item.checkOutTime && itemDateStr < todayIso);
+
+                        if (!needsExplanation) {
                           return <span className="text-xs text-text-muted">—</span>;
+                        }
+
+                        if (
+                          item.explanationStatus &&
+                          ['Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(
+                            item.explanationStatus
+                          )
+                        ) {
+                          return <Badge variant="pending">Đang chờ duyệt</Badge>;
+                        }
 
                         const isOwnRecord =
                           String(item.employeeId || item.employee?.id) === String(user?.id);
@@ -1250,7 +1327,8 @@ export function Attendance() {
                               variant="outline"
                               onClick={() => navigate(`/explanation/${item.id}`)}
                             >
-                              <FileText className="w-3.5 h-3.5 mr-1" /> Gửi giải trình
+                              <FileText className="w-3.5 h-3.5 mr-1" />{' '}
+                              {item.explanationStatus === 'Rejected' ? 'Từ chối • Gửi lại' : 'Gửi giải trình'}
                             </Button>
                           );
                         }
@@ -1419,20 +1497,56 @@ function MiniAttendanceCalendar({ records }: { records: AttendanceRecord[] }) {
   const today = new Date();
   const year = today.getFullYear();
   const month = today.getMonth();
+  const todayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
   const firstDay = new Date(year, month, 1).getDay(); // 0=Sun
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  const statusMap = useMemo(() => {
-    const map: Record<number, string> = {};
+  const dayInfoMap = useMemo(() => {
+    const map: Record<number, { displayStatus: string; tooltip: string }> = {};
     records.forEach((r) => {
-      const d = new Date(r.date);
-      if (d.getFullYear() === year && d.getMonth() === month) {
-        map[d.getDate()] = r.status;
-      }
+      const dateStr = String(r.date || '').slice(0, 10);
+      const [yStr, mStr, dStr] = dateStr.split('-');
+      const rYear = Number(yStr);
+      const rMonth = Number(mStr) - 1;
+      const rDay = Number(dStr);
+      if (rYear !== year || rMonth !== month || !rDay) return;
+
+      const isMissingCheckout = Boolean(r.checkInTime && !r.checkOutTime && dateStr < todayStr);
+      const displayStatus = isMissingCheckout ? 'Missing_Checkout' : r.status;
+
+      const inStr = r.checkInTime
+        ? new Date(r.checkInTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+        : '--:--';
+      const outStr = r.checkOutTime
+        ? new Date(r.checkOutTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+        : '--:--';
+      const label =
+        displayStatus === 'Present'
+          ? 'Đúng giờ'
+          : displayStatus === 'Late'
+            ? 'Đi trễ'
+            : displayStatus === 'Missing_Checkout'
+              ? 'Quên chấm công ra'
+              : displayStatus === 'Leave'
+                ? 'Nghỉ phép'
+                : displayStatus;
+
+      const expSuffix =
+        r.explanationStatus &&
+        ['Pending', 'Pending_Manager', 'Pending_HR', 'Pending_Admin'].includes(r.explanationStatus)
+          ? ' — Đang chờ duyệt giải trình'
+          : r.explanationStatus === 'Approved'
+            ? ' — Đã duyệt giải trình'
+            : '';
+
+      map[rDay] = {
+        displayStatus,
+        tooltip: `${dateStr}: ${label} (Vào: ${inStr} • Ra: ${outStr})${expSuffix}`,
+      };
     });
     return map;
-  }, [records, year, month]);
+  }, [records, year, month, todayStr]);
 
   const dayLabels = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
@@ -1445,11 +1559,13 @@ function MiniAttendanceCalendar({ records }: { records: AttendanceRecord[] }) {
     if (day === today.getDate()) {
       return 'bg-brand-600 text-white font-bold shadow-sm shadow-brand-500/30';
     }
-    const s = statusMap[day];
+    const s = dayInfoMap[day]?.displayStatus;
     if (!s) return 'text-text-muted hover:bg-surface-alt';
     if (s === 'Present')
       return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold';
     if (s === 'Late') return 'bg-red-500/15 text-red-600 dark:text-red-400 font-semibold';
+    if (s === 'Missing_Checkout')
+      return 'bg-orange-500/20 text-orange-600 dark:text-orange-400 font-semibold ring-1 ring-orange-400/50';
     if (s === 'Leave') return 'bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold';
     return 'text-text-muted';
   };
@@ -1470,6 +1586,7 @@ function MiniAttendanceCalendar({ records }: { records: AttendanceRecord[] }) {
         {cells.map((day, i) => (
           <div
             key={i}
+            title={day ? dayInfoMap[day]?.tooltip : undefined}
             className={`text-center text-xs rounded-lg py-1.5 transition-colors ${
               day ? getColor(day) : ''
             }`}
@@ -1478,7 +1595,7 @@ function MiniAttendanceCalendar({ records }: { records: AttendanceRecord[] }) {
           </div>
         ))}
       </div>
-      <div className="flex items-center gap-4 mt-3.5 pt-3 border-t border-border/60 text-[11px] text-text-muted flex-wrap">
+      <div className="flex items-center gap-3.5 mt-3.5 pt-3 border-t border-border/60 text-[11px] text-text-muted flex-wrap">
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
           Đúng giờ
@@ -1486,6 +1603,10 @@ function MiniAttendanceCalendar({ records }: { records: AttendanceRecord[] }) {
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" />
           Đi trễ
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block" />
+          Thiếu giờ ra
         </span>
         <span className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />

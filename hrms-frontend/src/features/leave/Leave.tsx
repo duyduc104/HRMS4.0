@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams, useLocation } from 'react-router-dom';
-import { Calendar as CalendarIcon, FileText, Check, X, Clock, ArrowLeft, Trash2, Lock, Eye } from 'lucide-react';
+import { Calendar as CalendarIcon, FileText, Check, X, Clock, ArrowLeft, Trash2, Lock, Eye, Bot } from 'lucide-react';
 import { Card, CardBody, CardHeader, CardTitle, CardFooter } from '../../components/ui/Card/Card';
 import { Button } from '../../components/ui/Button/Button';
 import { Badge } from '../../components/ui/Badge/Badge';
@@ -10,6 +10,7 @@ import { Table, type ColumnDef } from '../../components/ui/Table/Table';
 import { Input } from '../../components/ui/Input/Input';
 import { toast } from '../../stores/useToastStore';
 import { leaveServices } from '../../services/leave';
+import { attendanceServices } from '../../services/attendance';
 import { useAuthStore } from '../../stores/useAuthStore';
 
 export function Leave() {
@@ -44,7 +45,22 @@ export function Leave() {
 
   // Forms
   const [leaveForm, setLeaveForm] = useState({ leaveType: 'Annual', startDate: '', endDate: '', reason: '' });
-  const [explanationForm, setExplanationForm] = useState({ date: new Date().toLocaleDateString('en-CA'), type: 'Late', reason: '' });
+  const [explanationForm, setExplanationForm] = useState({
+    date: new Date().toLocaleDateString('en-CA'),
+    type: 'Late',
+    proposedCheckIn: '08:00',
+    proposedCheckOut: '17:00',
+    reason: '',
+  });
+  const [prefillBanner, setPrefillBanner] = useState<{
+    notificationTitle?: string;
+    employeeName?: string;
+    department?: string;
+    recordedTime?: string;
+  } | null>(null);
+  const [recordedAttendanceInfo, setRecordedAttendanceInfo] = useState<string>('');
+  const explanationReasonRef = useRef<HTMLTextAreaElement | null>(null);
+  const leaveReasonRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Dynamic balance calculation based on myLeaves (exclude weekends for Annual leave)
   const getUsedDays = (type: string) => {
@@ -126,33 +142,130 @@ export function Leave() {
     };
   }, [isAdminOrHR, fetchMyData, fetchPendingData]);
 
+  // Tự động tra cứu giờ chấm công thực tế của ngày cần giải trình để hiển thị sẵn cho nhân viên đối chiếu
   useEffect(() => {
-    if (location.state?.voiceData) {
-      const data = location.state.voiceData;
-      if (data.intent === 'leave_request') {
-        setIsRequestingLeave(true);
-        const formatForInput = (isoString: string) => {
-          if (!isoString) return '';
-          return isoString.slice(0, 16);
-        };
-        setLeaveForm({
-          leaveType: data.leaveType || 'Annual',
-          startDate: formatForInput(data.startDate),
-          endDate: formatForInput(data.endDate),
-          reason: data.reason || ''
-        });
-        window.history.replaceState({}, document.title);
-      } else if (data.intent === 'explanation_request') {
+    if (!isRequestingExplanation || !explanationForm.date) return;
+    let cancelled = false;
+    const [yStr, mStr] = explanationForm.date.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    if (!y || !m) return;
+
+    attendanceServices
+      .getEmployeeHistory(undefined, y, m)
+      .then((res) => {
+        if (cancelled) return;
+        const records = res?.records || [];
+        const matched = records.find((r: any) => String(r.date).slice(0, 10) === explanationForm.date);
+        if (matched) {
+          const inStr = matched.checkInTime
+            ? new Date(matched.checkInTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+            : 'Chưa quẹt vào';
+          const outStr = matched.checkOutTime
+            ? new Date(matched.checkOutTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+            : 'Chưa quẹt ra';
+          const statusLabel =
+            matched.status === 'Late'
+              ? 'Đi muộn'
+              : matched.status === 'Absent'
+                ? 'Vắng mặt'
+                : matched.status === 'Present'
+                  ? 'Đúng giờ'
+                  : matched.status;
+          setRecordedAttendanceInfo(`Vào: ${inStr} • Ra: ${outStr} (${statusLabel})`);
+        } else {
+          setRecordedAttendanceInfo(prefillBanner?.recordedTime || 'Chưa có bản ghi quẹt thẻ trong ngày này');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRecordedAttendanceInfo(prefillBanner?.recordedTime || '');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isRequestingExplanation, explanationForm.date, prefillBanner?.recordedTime]);
+
+  const applyChatbotPrefill = useCallback(
+    (payload: any) => {
+      if (!payload) return;
+      const formatForInput = (isoString?: string) => {
+        if (!isoString) return '';
+        const d = new Date(isoString);
+        if (!Number.isNaN(d.getTime())) {
+          const pad = (n: number) => String(n).padStart(2, '0');
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+        return String(isoString).slice(0, 16);
+      };
+
+      const actionType = payload.actionType || payload.intent;
+      const prefill = payload.prefill || payload;
+
+      if (actionType === 'prefill_explanation' || actionType === 'explanation_request') {
         setIsRequestingExplanation(true);
-        setExplanationForm({
-          date: data.date || new Date().toLocaleDateString('en-CA'),
-          type: data.type || 'Late',
-          reason: data.reason || ''
+        setPrefillBanner({
+          notificationTitle: prefill.notificationTitle || 'Thông báo từ Trợ lý AI',
+          employeeName: prefill.employeeName || user?.fullName || user?.name || '',
+          department: prefill.department || (user as any)?.department || '',
+          recordedTime: prefill.recordedTime || '',
         });
-        window.history.replaceState({}, document.title);
+        setExplanationForm({
+          date: prefill.date || new Date().toLocaleDateString('en-CA'),
+          type: prefill.explanationType || prefill.type || 'Late',
+          proposedCheckIn: prefill.proposedCheckIn || '08:00',
+          proposedCheckOut: prefill.proposedCheckOut || '17:00',
+          // Luôn để trống lý do khi điền từ thông báo chatbot (chỉ giữ reason nếu từ voiceData có sẵn và không phải từ thông báo)
+          reason: payload.fromNotification ? '' : prefill.reason || '',
+        });
+        setTimeout(() => {
+          explanationReasonRef.current?.focus();
+        }, 120);
+      } else if (actionType === 'prefill_leave' || actionType === 'leave_request') {
+        const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA');
+        setIsRequestingLeave(true);
+        setPrefillBanner({
+          notificationTitle: prefill.notificationTitle || 'Thông báo từ Trợ lý AI',
+          employeeName: prefill.employeeName || user?.fullName || user?.name || '',
+          department: prefill.department || (user as any)?.department || '',
+        });
+        setLeaveForm({
+          leaveType: prefill.leaveType || 'Annual',
+          startDate: formatForInput(prefill.startDate) || `${tomorrow}T08:00`,
+          endDate: formatForInput(prefill.endDate) || `${tomorrow}T17:00`,
+          reason: payload.fromNotification ? '' : prefill.reason || '',
+        });
+        setTimeout(() => {
+          leaveReasonRef.current?.focus();
+        }, 120);
+      } else if (actionType === 'review_explanation' || actionType === 'review_leave') {
+        setApprovalFilter('actionable');
       }
+    },
+    [user]
+  );
+
+  useEffect(() => {
+    if (location.state?.chatbotPrefill) {
+      applyChatbotPrefill({ ...location.state.chatbotPrefill, fromNotification: true });
+      window.history.replaceState({}, document.title);
+    } else if (location.state?.voiceData) {
+      applyChatbotPrefill(location.state.voiceData);
+      window.history.replaceState({}, document.title);
     }
-  }, [location.state]);
+  }, [location.state, applyChatbotPrefill]);
+
+  useEffect(() => {
+    const handleLivePrefill = (e: any) => {
+      if (e.detail) {
+        applyChatbotPrefill({ ...e.detail, fromNotification: true });
+      }
+    };
+    window.addEventListener('hrms_chatbot_prefill', handleLivePrefill);
+    return () => window.removeEventListener('hrms_chatbot_prefill', handleLivePrefill);
+  }, [applyChatbotPrefill]);
 
   const handleCreateLeave = async () => {
     if (!leaveForm.startDate || !leaveForm.endDate || !leaveForm.reason) {
@@ -174,15 +287,23 @@ export function Leave() {
   };
 
   const handleCreateExplanation = async () => {
-    if (!explanationForm.date || !explanationForm.reason) {
-      return toast.error('Vui lòng điền đầy đủ ngày và lý do giải trình');
+    if (!explanationForm.date || !explanationForm.reason.trim()) {
+      explanationReasonRef.current?.focus();
+      return toast.error('Vui lòng tự nhập lý do giải trình chi tiết trước khi gửi');
     }
     setIsLoading(true);
     try {
       await leaveServices.createExplanation(explanationForm);
       toast.success('Gửi giải trình thành công, đang chờ các cấp duyệt');
       setIsRequestingExplanation(false);
-      setExplanationForm({ date: new Date().toLocaleDateString('en-CA'), type: 'Late', reason: '' });
+      setPrefillBanner(null);
+      setExplanationForm({
+        date: new Date().toLocaleDateString('en-CA'),
+        type: 'Late',
+        proposedCheckIn: '08:00',
+        proposedCheckOut: '17:00',
+        reason: '',
+      });
       fetchMyData();
       if (isAdminOrHR) fetchPendingData();
     } catch (err: any) {
@@ -575,7 +696,36 @@ export function Leave() {
         </div>
       </CardHeader>
       <CardBody className="space-y-4">
-        <div className="grid grid-cols-2 gap-4">
+        {prefillBanner && (
+          <div className="p-3 rounded-lg bg-brand-50/80 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 flex items-start gap-2.5 text-xs">
+            <Bot className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
+            <div className="text-text-primary leading-relaxed">
+              <span className="font-semibold text-brand-700 dark:text-brand-300">
+                Đã điền sẵn từ thông báo ({prefillBanner.notificationTitle}):
+              </span>{' '}
+              Thông tin nhân viên và thời gian đã được ghi trước. Phần <strong>Lý do nghỉ</strong> được để trống để bạn tự điền.
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium mb-1">Họ và tên nhân viên</label>
+            <Input
+              type="text"
+              readOnly
+              className="bg-surface-alt text-text-sec cursor-not-allowed"
+              value={prefillBanner?.employeeName || user?.fullName || user?.name || ''}
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Phòng ban</label>
+            <Input
+              type="text"
+              readOnly
+              className="bg-surface-alt text-text-sec cursor-not-allowed"
+              value={prefillBanner?.department || (user as any)?.department || 'Chưa phân phòng'}
+            />
+          </div>
           <div>
             <label className="block text-sm font-medium mb-1">Loại nghỉ</label>
             <select 
@@ -599,17 +749,21 @@ export function Leave() {
           </div>
         </div>
         <div>
-          <label className="block text-sm font-medium mb-1">Lý do nghỉ</label>
+          <label className="block text-sm font-medium mb-1">
+            Lý do nghỉ <span className="text-danger">*</span>{' '}
+            <span className="text-xs font-normal text-text-muted">(Nhân viên tự điền)</span>
+          </label>
           <textarea 
+            ref={leaveReasonRef}
             className="w-full rounded-md border border-border bg-surface text-sm p-3 min-h-[100px] focus:ring-2 focus:ring-brand-500/30"
             value={leaveForm.reason}
             onChange={(e) => setLeaveForm({...leaveForm, reason: e.target.value})}
-            placeholder="Ghi rõ lý do xin nghỉ..."
+            placeholder="Ghi rõ lý do xin nghỉ của bạn..."
           ></textarea>
         </div>
       </CardBody>
       <CardFooter>
-        <Button variant="ghost" onClick={() => setIsRequestingLeave(false)}>Hủy</Button>
+        <Button variant="ghost" onClick={() => { setIsRequestingLeave(false); setPrefillBanner(null); }}>Hủy</Button>
         <Button variant="primary" onClick={handleCreateLeave} isLoading={isLoading}>Gửi đơn (Qua các cấp duyệt)</Button>
       </CardFooter>
     </Card>
@@ -619,14 +773,44 @@ export function Leave() {
     <Card className="max-w-2xl animate-slide-up">
       <CardHeader>
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => setIsRequestingExplanation(false)}>
+          <Button variant="ghost" size="sm" onClick={() => { setIsRequestingExplanation(false); setPrefillBanner(null); }}>
             <ArrowLeft className="w-4 h-4" />
           </Button>
           <CardTitle>Gửi giải trình chấm công mới</CardTitle>
         </div>
       </CardHeader>
       <CardBody className="space-y-4">
-        <div className="grid grid-cols-2 gap-4">
+        {prefillBanner && (
+          <div className="p-3 rounded-lg bg-brand-50/80 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 flex items-start gap-2.5 text-xs">
+            <Bot className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
+            <div className="text-text-primary leading-relaxed">
+              <span className="font-semibold text-brand-700 dark:text-brand-300">
+                Trợ lý AI đã điền sẵn từ thông báo "{prefillBanner.notificationTitle}":
+              </span>{' '}
+              Họ tên, phòng ban, ngày/giờ chấm công và loại vi phạm đã được ghi trước. Phần{' '}
+              <strong>Lý do giải trình</strong> được để trống để bạn tự điền.
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium mb-1">Họ và tên nhân viên</label>
+            <Input
+              type="text"
+              readOnly
+              className="bg-surface-alt text-text-sec cursor-not-allowed"
+              value={prefillBanner?.employeeName || user?.fullName || user?.name || ''}
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Phòng ban</label>
+            <Input
+              type="text"
+              readOnly
+              className="bg-surface-alt text-text-sec cursor-not-allowed"
+              value={prefillBanner?.department || (user as any)?.department || 'Chưa phân phòng'}
+            />
+          </div>
           <div>
             <label className="block text-sm font-medium mb-1">Ngày chấm công cần giải trình</label>
             <Input 
@@ -638,7 +822,7 @@ export function Leave() {
           <div>
             <label className="block text-sm font-medium mb-1">Loại vi phạm</label>
             <select 
-              className="w-full rounded-md border border-border bg-surface text-sm p-2 focus:ring-2 focus:ring-brand-500/30"
+              className="w-full rounded-md border border-border bg-surface text-sm p-2 focus:ring-2 focus:ring-brand-500/30 h-10"
               value={explanationForm.type}
               onChange={(e) => setExplanationForm({...explanationForm, type: e.target.value})}
             >
@@ -647,19 +831,45 @@ export function Leave() {
               <option value="Leave_Early">Về sớm</option>
             </select>
           </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Giờ vào đề xuất cập nhật</label>
+            <Input
+              type="time"
+              value={explanationForm.proposedCheckIn}
+              onChange={(e) => setExplanationForm({ ...explanationForm, proposedCheckIn: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Giờ ra đề xuất cập nhật</label>
+            <Input
+              type="time"
+              value={explanationForm.proposedCheckOut}
+              onChange={(e) => setExplanationForm({ ...explanationForm, proposedCheckOut: e.target.value })}
+            />
+          </div>
         </div>
+        {recordedAttendanceInfo && (
+          <div className="px-3 py-2 rounded-md bg-surface-alt border border-border text-xs text-text-sec flex items-center justify-between gap-2">
+            <span>⏱️ Dữ liệu chấm công ghi nhận ngày {explanationForm.date}:</span>
+            <span className="font-semibold text-text-primary">{recordedAttendanceInfo}</span>
+          </div>
+        )}
         <div>
-          <label className="block text-sm font-medium mb-1">Lý do giải trình chi tiết</label>
+          <label className="block text-sm font-medium mb-1">
+            Lý do giải trình chi tiết <span className="text-danger">*</span>{' '}
+            <span className="text-xs font-normal text-text-muted">(Bắt buộc nhân viên tự điền)</span>
+          </label>
           <textarea 
-            className="w-full rounded-md border border-border bg-surface text-sm p-3 min-h-[100px] focus:ring-2 focus:ring-brand-500/30"
+            ref={explanationReasonRef}
+            className="w-full rounded-md border border-brand-400/70 bg-surface text-sm p-3 min-h-[110px] focus:ring-2 focus:ring-brand-500/40 focus:outline-none"
             value={explanationForm.reason}
             onChange={(e) => setExplanationForm({...explanationForm, reason: e.target.value})}
-            placeholder="Nêu rõ lý do đi muộn, quên quẹt thẻ hoặc về sớm..."
+            placeholder="Vui lòng tự nhập lý do thực tế (đi muộn, quên quẹt thẻ hoặc về sớm)..."
           ></textarea>
         </div>
       </CardBody>
       <CardFooter>
-        <Button variant="ghost" onClick={() => setIsRequestingExplanation(false)}>Hủy</Button>
+        <Button variant="ghost" onClick={() => { setIsRequestingExplanation(false); setPrefillBanner(null); }}>Hủy</Button>
         <Button variant="primary" onClick={handleCreateExplanation} isLoading={isLoading}>Gửi giải trình</Button>
       </CardFooter>
     </Card>

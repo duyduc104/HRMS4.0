@@ -371,7 +371,14 @@ const startServer = async () => {
                   title: '📝 Nhắc giải trình đi muộn',
                   message: `Bạn chưa giải trình đi muộn ngày ${yesterday}`,
                   type: 'ATTENDANCE',
-                  link: `/leave?tab=my-explanation`
+                  link: `/leave?tab=my-explanation`,
+                  meta: {
+                    actionType: 'prefill_explanation',
+                    date: yesterday,
+                    explanationType: 'Late',
+                    checkInTime: record.checkInTime || null,
+                    employeeName: record.employee?.fullName || ''
+                  }
                 });
               }
               

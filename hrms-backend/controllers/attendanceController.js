@@ -271,8 +271,8 @@ class AttendanceController {
         leaveWhere.employeeId = employeeId;
       }
 
-      // Chạy song song Attendance & Leave
-      const [records, leaves] = await Promise.all([
+      // Chạy song song Attendance, Leave & AttendanceExplanation để đồng bộ trạng thái giải trình chính xác
+      const [records, leaves, explanations] = await Promise.all([
         Attendance.findAll({
           where: whereClause,
           include: [employeeInclude],
@@ -283,8 +283,23 @@ class AttendanceController {
           where: leaveWhere,
           include: [employeeInclude],
           ...(!employeeId ? { limit: UNPAGINATED_EMPLOYEE_HISTORY_LIMIT } : {})
+        }),
+        AttendanceExplanation.findAll({
+          where: whereClause,
+          include: [employeeInclude],
+          order: [['updatedAt', 'DESC']],
+          ...(!employeeId ? { limit: UNPAGINATED_EMPLOYEE_HISTORY_LIMIT } : {})
         })
       ]);
+
+      // Map giải trình mới nhất theo từng (employeeId_date)
+      const expMap = new Map();
+      for (const exp of explanations) {
+        const key = `${exp.employeeId}_${exp.date}`;
+        if (!expMap.has(key)) {
+          expMap.set(key, exp);
+        }
+      }
 
       // Loại bỏ bản ghi ảo cũ (status Present, checkInTime null, notes 'Nghỉ phép được duyệt%')
       const physicalRecords = records.filter(
@@ -292,6 +307,50 @@ class AttendanceController {
       );
 
       const processedDates = new Set(physicalRecords.map((r) => `${r.employeeId}_${r.date}`));
+      const reconciledPhysical = physicalRecords.map((r) => {
+        const plain = r.toJSON();
+        const exp = expMap.get(`${plain.employeeId}_${plain.date}`);
+        if (exp) {
+          plain.explanationStatus = exp.status;
+          if (!plain.explanationText && exp.reason) {
+            plain.explanationText = exp.reason;
+          }
+          // Nếu giải trình đã được phê duyệt hoàn tất (Approved) thì đảm bảo revert về Present & đủ giờ ca chuẩn cho ngày quá khứ
+          if (exp.status === 'Approved') {
+            plain.status = 'Present';
+            if (!plain.checkInTime) {
+              plain.checkInTime = exp.proposedCheckIn || new Date(`${plain.date}T08:00:00+07:00`);
+            }
+            if (!plain.checkOutTime && String(plain.date) < todayVN) {
+              plain.checkOutTime = exp.proposedCheckOut || new Date(`${plain.date}T17:00:00+07:00`);
+            }
+          }
+        }
+        return plain;
+      });
+
+      // Nếu có ngày quên chấm công hoàn toàn (chưa có dòng Attendance) nhưng đã có giải trình Approved thì bổ sung bản ghi Present
+      const approvedMissingRecords = [];
+      for (const exp of explanations) {
+        if (exp.status !== 'Approved') continue;
+        const dateKey = `${exp.employeeId}_${exp.date}`;
+        if (!processedDates.has(dateKey) && (!allowedDatesSet || allowedDatesSet.has(String(exp.date)))) {
+          processedDates.add(dateKey);
+          approvedMissingRecords.push({
+            id: `exp-${exp.id}-${exp.date}`,
+            date: exp.date,
+            employeeId: exp.employeeId,
+            status: 'Present',
+            checkInTime: exp.proposedCheckIn || new Date(`${exp.date}T08:00:00+07:00`),
+            checkOutTime: exp.proposedCheckOut || new Date(`${exp.date}T17:00:00+07:00`),
+            notes: `Cập nhật từ giải trình đã duyệt (${exp.type})`,
+            explanationText: exp.reason,
+            explanationStatus: 'Approved',
+            employee: exp.employee
+          });
+        }
+      }
+
       const leaveRecords = [];
 
       for (const leave of leaves) {
@@ -330,7 +389,7 @@ class AttendanceController {
         }
       }
 
-      const allRecords = [...physicalRecords.map((r) => r.toJSON()), ...leaveRecords]
+      const allRecords = [...reconciledPhysical, ...approvedMissingRecords, ...leaveRecords]
         .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
       return res.status(200).json({ records: allRecords });
@@ -652,13 +711,17 @@ class AttendanceController {
         ? { department: req.user.department, isDeleted: false }
         : { isDeleted: false };
 
+      // SQL Server không cho phép đặt subquery (NOT EXISTS) bên trong hàm tổng hợp SUM(...),
+      // nên đặt điều kiện loại trừ ngày đã Approved ở mệnh đề WHERE trước khi GROUP BY
+      const approvedExpSubquery = `NOT EXISTS (SELECT 1 FROM [AttendanceExplanations] AS [ae] WHERE [ae].[employeeId] = [Attendance].[employeeId] AND [ae].[date] = [Attendance].[date] AND [ae].[status] = N'Approved')`;
       const lateExpr = "SUM(CASE WHEN [Attendance].[status] = 'Late' THEN 1 ELSE 0 END)";
       const absentExpr = "SUM(CASE WHEN [Attendance].[status] = 'Absent' THEN 1 ELSE 0 END)";
       const missingCheckoutExpr = `SUM(CASE WHEN [Attendance].[checkInTime] IS NOT NULL AND [Attendance].[checkOutTime] IS NULL AND [Attendance].[date] < '${todayStr}' THEN 1 ELSE 0 END)`;
 
       const rows = await Attendance.findAll({
         where: {
-          date: { [Op.between]: [startDate, endDate] }
+          date: { [Op.between]: [startDate, endDate] },
+          [Op.and]: [literal(approvedExpSubquery)]
         },
         include: [{
           model: Employee,
@@ -712,7 +775,7 @@ class AttendanceController {
         return res.status(403).json({ message: 'Không có quyền truy cập' });
       }
 
-      const targetEmp = await Employee.findByPk(employeeId, { attributes: ['id', 'department'] });
+      const targetEmp = await Employee.findByPk(employeeId, { attributes: ['id', 'fullName', 'department'] });
       if (!targetEmp) {
         return res.status(404).json({ message: 'Không tìm thấy nhân viên' });
       }
@@ -729,24 +792,38 @@ class AttendanceController {
       const startDate = `${currentYearStr}-${currentMonthStr}-01`;
       const endDate = `${currentYearStr}-${currentMonthStr}-${String(lastDay).padStart(2, '0')}`;
 
-      // Dùng findAll thay vì findOne để tránh Sequelize (MSSQL) tự chèn ORDER BY [Attendance].[id] gây lỗi 8127 với hàm tổng hợp
-      const statsRows = await Attendance.findAll({
-        where: {
-          employeeId,
-          date: { [Op.between]: [startDate, endDate] }
-        },
-        attributes: [
-          [literal("SUM(CASE WHEN [status] = 'Late' THEN 1 ELSE 0 END)"), 'lateCount'],
-          [literal("SUM(CASE WHEN [status] = 'Absent' THEN 1 ELSE 0 END)"), 'absentCount'],
-          [literal(`SUM(CASE WHEN [checkInTime] IS NOT NULL AND [checkOutTime] IS NULL AND [date] < '${todayStrLocal}' THEN 1 ELSE 0 END)`), 'missingCheckoutCount']
-        ],
-        raw: true
-      });
-      const stats = statsRows?.[0];
+      // Lấy toàn bộ bản ghi chấm công và đơn giải trình trong tháng của 1 nhân viên (tối đa 31 dòng, an toàn và không phụ thuộc SQL alias)
+      const [monthRecords, monthExplanations] = await Promise.all([
+        Attendance.findAll({
+          where: {
+            employeeId,
+            date: { [Op.between]: [startDate, endDate] }
+          },
+          order: [['date', 'DESC']],
+          raw: true
+        }),
+        AttendanceExplanation.findAll({
+          where: {
+            employeeId,
+            date: { [Op.between]: [startDate, endDate] },
+            status: { [Op.ne]: 'Rejected' }
+          },
+          attributes: ['date', 'status'],
+          raw: true
+        })
+      ]);
 
-      const lateCount = parseInt(stats?.lateCount, 10) || 0;
-      const absentCount = parseInt(stats?.absentCount, 10) || 0;
-      const missingCheckoutCount = parseInt(stats?.missingCheckoutCount, 10) || 0;
+      const approvedDates = new Set(
+        monthExplanations.filter((e) => e.status === 'Approved').map((e) => String(e.date))
+      );
+      const activeExpDates = new Set(monthExplanations.map((e) => String(e.date)));
+
+      const unapprovedRecords = monthRecords.filter((r) => !approvedDates.has(String(r.date)));
+      const lateCount = unapprovedRecords.filter((r) => r.status === 'Late').length;
+      const absentCount = unapprovedRecords.filter((r) => r.status === 'Absent').length;
+      const missingCheckoutCount = unapprovedRecords.filter(
+        (r) => r.checkInTime && !r.checkOutTime && String(r.date) < todayStrLocal
+      ).length;
 
       const warningReason = [];
       if (lateCount >= 3) warningReason.push(`Đi trễ ${lateCount} lần`);
@@ -759,13 +836,31 @@ class AttendanceController {
 
       const warningMsg = `Bạn đã ${warningReason.join(' và ')} trong tháng này!`;
 
+      const issueCandidates = unapprovedRecords.filter(
+        (r) =>
+          r.status === 'Late' ||
+          r.status === 'Absent' ||
+          (r.checkInTime && !r.checkOutTime && String(r.date) < todayStrLocal)
+      );
+      const targetIssue =
+        issueCandidates.find((r) => !activeExpDates.has(String(r.date))) || issueCandidates[0];
+      const suggestedExplanationType = targetIssue
+        ? (targetIssue.status === 'Late' ? 'Late' : 'Missing_Punch')
+        : (lateCount > 0 ? 'Late' : 'Missing_Punch');
+
       const io = req.app.get('io');
       if (io) {
         io.to(String(employeeId)).emit('hrms_attendance_warning', {
           message: warningMsg,
           lateCount,
           absentCount,
-          missingCheckoutCount
+          missingCheckoutCount,
+          employeeName: targetEmp.fullName || '',
+          department: targetEmp.department || '',
+          latestViolationDate: targetIssue?.date || todayStrLocal,
+          latestCheckInTime: targetIssue?.checkInTime || null,
+          latestCheckOutTime: targetIssue?.checkOutTime || null,
+          suggestedExplanationType
         });
       }
 

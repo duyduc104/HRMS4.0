@@ -55,6 +55,16 @@ const ScheduledEvent = sequelize.define('ScheduledEvent', {
 }, {
   tableName: 'ScheduledEvents',
   timestamps: true,
+  indexes: [
+    {
+      name: 'idx_sched_status_time',
+      fields: ['status', 'scheduledAt'],
+    },
+    {
+      name: 'idx_sched_creator_time',
+      fields: ['creatorId', 'scheduledAt'],
+    },
+  ],
 });
 
 module.exports = ScheduledEvent;

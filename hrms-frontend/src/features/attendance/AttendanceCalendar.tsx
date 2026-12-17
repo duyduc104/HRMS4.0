@@ -144,17 +144,24 @@ export function AttendanceCalendar({ year, month, records }: AttendanceCalendarP
                 {/* Explanation logic */}
                 {(displayStatus === 'Late' || displayStatus === 'Absent' || displayStatus === 'Missing_Checkout') && (
                   <div className="mt-auto pt-2 border-t border-black/10 dark:border-white/10">
-                    {record.explanationText ? (
+                    {record.explanationText && record.explanationStatus !== 'Rejected' ? (
                       <div className="text-[11px] bg-white dark:bg-black/20 p-1.5 rounded border border-brand-200 flex flex-col gap-1">
-                        <span className="font-semibold text-brand-600 flex items-center gap-1"><CheckCircle2 className="w-3 h-3"/> Đã giải trình:</span>
+                        <span className="font-semibold text-brand-600 flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3"/>
+                          {record.explanationStatus === 'Approved' ? 'Đã duyệt giải trình:' : 'Đang chờ duyệt giải trình:'}
+                        </span>
                         <span className="text-text-primary italic">"{record.explanationText}"</span>
                       </div>
-                    ) : (!isManager || record.employeeId === user?.id) ? (
+                    ) : (!isManager || String(record.employeeId) === String(user?.id)) ? (
                       <Button size="xs" variant={record.explanationRequested ? 'primary' : 'outline'} className={`w-full text-[10px] h-6 py-0 ${!record.explanationRequested && 'border-brand-500 text-brand-600'}`} onClick={() => {
                         setSelectedRecordId(record.id);
                         setIsExplanationModalOpen(true);
                       }}>
-                        {record.explanationRequested ? 'Nộp giải trình (Bắt buộc)' : 'Nộp giải trình'}
+                        {record.explanationStatus === 'Rejected'
+                          ? 'Từ chối • Gửi lại'
+                          : record.explanationRequested
+                            ? 'Nộp giải trình (Bắt buộc)'
+                            : 'Nộp giải trình'}
                       </Button>
                     ) : record.explanationRequested ? (
                       <span className="text-[10px] text-orange-600 font-semibold flex items-center gap-1">

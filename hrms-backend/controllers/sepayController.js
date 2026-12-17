@@ -3,6 +3,10 @@ const { Op } = require('sequelize');
 const { AdvanceRequest, Employee, Payroll, sequelize } = require('../models');
 
 const DEMO_FALLBACK_TOKEN = 'SEPAY_SANDBOX_DEMO_TOKEN';
+const MAX_CONTENT_LENGTH = 2000;
+const MAX_TRANSACTION_REF_LENGTH = 100;
+const MAX_CODES_PER_WEBHOOK = 200;
+const VND_FORMATTER = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 
 function isSandboxMode() {
   return String(process.env.SEPAY_SANDBOX_MODE || '').trim().toLowerCase() === 'true';
@@ -19,30 +23,33 @@ function safeCompareToken(provided, expected) {
 }
 
 function formatVnd(amount) {
-  return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Number(amount || 0));
+  return VND_FORMATTER.format(Number(amount || 0));
 }
 
 function extractCodes(content, prefix) {
   if (!content || typeof content !== 'string') return [];
+  const safeContent = content.slice(0, MAX_CONTENT_LENGTH);
   const regex = new RegExp(`(?<![A-Za-z0-9])${prefix}(\\d+)(?![0-9])`, 'gi');
   const ids = new Set();
   let match;
-  while ((match = regex.exec(content)) !== null) {
+  while ((match = regex.exec(safeContent)) !== null) {
     const parsed = parseInt(match[1], 10);
-    if (!isNaN(parsed) && parsed > 0) {
+    if (Number.isInteger(parsed) && parsed > 0) {
       ids.add(parsed);
+      if (ids.size >= MAX_CODES_PER_WEBHOOK) break;
     }
   }
   return Array.from(ids);
 }
 
+function parsePositiveIntArray(arr) {
+  if (!Array.isArray(arr)) return [];
+  return [...new Set(arr.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+}
+
 class SepayController {
-  // Tiep nhan va xu ly webhook bien dong so du ngan hang tu cong thanh toan SePay (hoac Sandbox Simulator)
-  // Ho tro:
-  // - Xac thuc API Token (hoac test xac thuc token qua co simulateAuthCheck)
-  // - Boc tach 1 hoac nhieu ma phieu luong (L<id>) va tam ung (TU<id>) trong cung 1 noi dung chuyen khoan
-  // - Doi soat khop so tien chuyen khoan (transferAmount >= tong so tien phai tra), chong gach no thieu hoac trung lap
-  // - Phat thong bao realtime qua Socket.io (chuong Navbar + cap nhat truc tiep man hinh Bang luong cua nhan vien)
+  // Tiếp nhận và xử lý webhook biến động số dư ngân hàng từ cổng thanh toán SePay (hoặc Sandbox Simulator)
+  // POST /api/sepay/webhook
   static async handleWebhook(req, res) {
     try {
       const authHeader = req.headers.authorization;
@@ -53,7 +60,7 @@ class SepayController {
       const isSimulation = sandboxEnabled && req.body?.isSimulation === true;
       const simulateAuthCheck = sandboxEnabled && req.body?.simulateAuthCheck === true;
 
-      // Ở chế độ Production (SEPAY_SANDBOX_MODE !== 'true'), BẮT BUỘC phải cấu hình SEPAY_WEBHOOK_TOKEN và xác thực mọi request
+      // Ở chế độ Production, BẮT BUỘC phải cấu hình SEPAY_WEBHOOK_TOKEN
       if (!sandboxEnabled && !expectedEnvToken) {
         console.error('[SePay Webhook] Thiếu SEPAY_WEBHOOK_TOKEN trong chế độ Production!');
         return res.status(500).json({
@@ -65,8 +72,7 @@ class SepayController {
         });
       }
 
-      // Kiểm tra xác thực Token (bắt buộc ở Production, hoặc khi bật simulateAuthCheck / không phải simulation ở Sandbox)
-      // Hỗ trợ cả định dạng "Apikey <token>" (SePay Webhook thật) và "Bearer <token>" (Sandbox/Postman)
+      // Kiểm tra xác thực Token (hỗ trợ cả "Apikey <token>" và "Bearer <token>")
       if (!sandboxEnabled || simulateAuthCheck || (expectedEnvToken && !isSimulation)) {
         const activeSecret = expectedEnvToken || (sandboxEnabled ? DEMO_FALLBACK_TOKEN : '');
         const authMatch = typeof authHeader === 'string'
@@ -93,7 +99,13 @@ class SepayController {
         referenceCode = ''
       } = req.body || {};
 
-      console.log('[SePay Webhook] Received:', req.body);
+      console.log('[SePay Webhook] Received:', {
+        gateway: String(gateway || 'SePay').slice(0, 30),
+        transferType,
+        transferAmount,
+        referenceCode: String(referenceCode || '').slice(0, 60),
+        content: String(content || '').slice(0, 200)
+      });
 
       if (transferType !== 'out') {
         return res.status(200).json({
@@ -123,14 +135,24 @@ class SepayController {
       const validAdvances = [];
       const validPayrolls = [];
 
-      // 1. Kiểm tra danh sách Tạm ứng (TU<id>)
-      if (advanceIds.length > 0) {
-        const foundAdvances = await AdvanceRequest.findAll({
-          where: { id: { [Op.in]: advanceIds } },
-          include: [{ model: Employee, as: 'employee' }]
-        });
-        const advMap = new Map(foundAdvances.map((a) => [Number(a.id), a]));
+      // 1 & 2. Truy vấn song song Tạm ứng (TU<id>) và Bảng lương (L<id>), chỉ lấy cột cần thiết của Employee
+      const [foundAdvances, foundPayrolls] = await Promise.all([
+        advanceIds.length > 0
+          ? AdvanceRequest.findAll({
+              where: { id: { [Op.in]: advanceIds } },
+              include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName'] }]
+            })
+          : Promise.resolve([]),
+        payrollIds.length > 0
+          ? Payroll.findAll({
+              where: { id: { [Op.in]: payrollIds } },
+              include: [{ model: Employee, as: 'employee', attributes: ['id', 'fullName'] }]
+            })
+          : Promise.resolve([])
+      ]);
 
+      if (advanceIds.length > 0) {
+        const advMap = new Map(foundAdvances.map((a) => [Number(a.id), a]));
         for (const id of advanceIds) {
           const reqItem = advMap.get(id);
           const code = `TU${id}`;
@@ -146,14 +168,8 @@ class SepayController {
         }
       }
 
-      // 2. Kiểm tra danh sách Bảng lương (L<id>)
       if (payrollIds.length > 0) {
-        const foundPayrolls = await Payroll.findAll({
-          where: { id: { [Op.in]: payrollIds } },
-          include: [{ model: Employee, as: 'employee' }]
-        });
         const payMap = new Map(foundPayrolls.map((p) => [Number(p.id), p]));
-
         for (const id of payrollIds) {
           const payItem = payMap.get(id);
           const code = `L${id}`;
@@ -186,7 +202,6 @@ class SepayController {
       );
 
       const hasTransferAmount = transferAmount !== undefined && transferAmount !== null && transferAmount !== '';
-      // Ở Production bắt buộc phải có transferAmount hợp lệ (không cho phép bỏ trống để bypass đối soát)
       if (!sandboxEnabled && !hasTransferAmount) {
         return res.status(400).json({
           success: false,
@@ -198,13 +213,17 @@ class SepayController {
       }
       const numericTransferAmount = hasTransferAmount ? Math.round(Number(transferAmount)) : expectedTotal;
 
-      if ((hasTransferAmount || !sandboxEnabled) && (!Number.isFinite(numericTransferAmount) || numericTransferAmount < expectedTotal)) {
+      if ((hasTransferAmount || !sandboxEnabled) && (!Number.isFinite(numericTransferAmount) || numericTransferAmount !== expectedTotal)) {
+        const isOverpaid = Number.isFinite(numericTransferAmount) && numericTransferAmount > expectedTotal;
+        const mismatchLabel = isOverpaid ? 'vượt quá' : 'thấp hơn';
+        const errorCode = isOverpaid ? 'OVERPAID_AMOUNT' : 'INSUFFICIENT_AMOUNT';
+
         for (const a of validAdvances) {
           skippedItems.push({
             code: `TU${a.id}`,
             type: 'advance',
             employeeName: a.employee?.fullName,
-            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) thấp hơn tổng cần giải ngân (${formatVnd(expectedTotal)})`
+            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) ${mismatchLabel} tổng cần giải ngân (${formatVnd(expectedTotal)})`
           });
         }
         for (const p of validPayrolls) {
@@ -212,26 +231,27 @@ class SepayController {
             code: `L${p.id}`,
             type: 'payroll',
             employeeName: p.employee?.fullName,
-            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) thấp hơn tổng cần thanh toán (${formatVnd(expectedTotal)})`
+            reason: `Số tiền chuyển (${formatVnd(numericTransferAmount)}) ${mismatchLabel} tổng cần thanh toán (${formatVnd(expectedTotal)})`
           });
         }
 
         return res.status(200).json({
           success: false,
-          code: 'INSUFFICIENT_AMOUNT',
+          code: errorCode,
           expectedTotal,
           transferAmount: numericTransferAmount,
-          message: `Từ chối gạch nợ: Số tiền chuyển khoản (${formatVnd(numericTransferAmount)}) nhỏ hơn số tiền cần thanh toán (${formatVnd(expectedTotal)}).`,
+          message: `Từ chối gạch nợ: Số tiền chuyển khoản (${formatVnd(numericTransferAmount)}) không khớp chính xác với số tiền cần thanh toán (${formatVnd(expectedTotal)}).`,
           processedItems: [],
           skippedItems
         });
       }
 
-      // 4. Thực hiện cập nhật trạng thái Paid trong Transaction kèm điều kiện nguyên tử (chống gạch nợ trùng khi retry song song)
+      // 4. Cập nhật trạng thái Paid nguyên tử trong Transaction (chống gạch nợ trùng khi retry song song)
       const now = new Date();
-      const txRef = referenceCode
-        ? `${gateway}-${referenceCode}`
-        : `${gateway}-SIM-${Date.now()}`;
+      const rawTxRef = referenceCode
+        ? `${String(gateway).trim()}-${String(referenceCode).trim()}`
+        : `${String(gateway).trim()}-SIM-${Date.now()}`;
+      const txRef = rawTxRef.slice(0, MAX_TRANSACTION_REF_LENGTH);
       const io = req.app.get('io') || global.io;
       const updatedAdvances = [];
       const updatedPayrolls = [];
@@ -262,6 +282,7 @@ class SepayController {
         }
       });
 
+      // 5. Bắn thông báo Realtime Socket cho các khoản vừa gạch nợ thành công
       for (const reqItem of updatedAdvances) {
         const formattedAmt = formatVnd(reqItem.amount);
         const msg = `Ting ting! Kế toán đã chuyển khoản giải ngân ${formattedAmt} cho Tạm ứng Tháng ${reqItem.periodMonth}/${reqItem.periodYear}.`;
@@ -323,6 +344,19 @@ class SepayController {
         });
       }
 
+      if (processedItems.length === 0) {
+        return res.status(200).json({
+          success: false,
+          code: 'ALREADY_PROCESSED',
+          transactionRef: txRef,
+          expectedTotal,
+          transferAmount: numericTransferAmount,
+          processedItems,
+          skippedItems,
+          message: 'Tất cả khoản trong giao dịch này đã được xử lý bởi yêu cầu đồng thời khác.'
+        });
+      }
+
       return res.status(200).json({
         success: true,
         code: 'PAYMENT_PROCESSED',
@@ -335,7 +369,7 @@ class SepayController {
       });
     } catch (error) {
       console.error('[SePay Webhook] Lỗi:', error);
-      res.status(500).json({ success: false, message: 'Internal Server Error', error: error.message });
+      return res.status(500).json({ success: false, message: 'Internal Server Error' });
     }
   }
 
@@ -352,16 +386,18 @@ class SepayController {
   }
 
   // Cho Frontend biết server đang ở chế độ Sandbox hay Production (không lộ token)
+  // GET /api/sepay/mode
   static getMode(req, res) {
-    res.json({
+    return res.json({
       sandboxMode: isSandboxMode()
     });
   }
 
-  // Lay thong tin cau hinh Sandbox hien tai cho giao dien Simulator
+  // Lấy thông tin cấu hình Sandbox hiện tại cho giao diện Simulator
+  // GET /api/sepay/sandbox/config
   static async getSandboxConfig(req, res) {
     const hasEnvToken = Boolean((process.env.SEPAY_WEBHOOK_TOKEN || '').trim());
-    res.json({
+    return res.json({
       sandboxMode: isSandboxMode(),
       hasEnvToken,
       tokenDescription: hasEnvToken
@@ -372,36 +408,45 @@ class SepayController {
     });
   }
 
-  // Cong cu Sandbox: Reset phieu luong Paid ve Approved de Ke toan/Dev co the test chuyen khoan nhieu lan
+  // Công cụ Sandbox: Reset phiếu lương Paid về Approved & tạm ứng isPaid về false để test lại
+  // POST /api/sepay/sandbox/reset
   static async resetSandboxPayments(req, res) {
     try {
       const { payrollIds, month, year, advanceIds } = req.body || {};
+      const validPayrollIds = parsePositiveIntArray(payrollIds);
+      const validAdvanceIds = parsePositiveIntArray(advanceIds);
+
       let resetPayrollCount = 0;
       let resetAdvanceCount = 0;
 
-      if (Array.isArray(payrollIds) && payrollIds.length > 0) {
+      if (validPayrollIds.length > 0) {
         const [updated] = await Payroll.update(
           { status: 'Approved', paymentDate: null, transactionRef: null },
-          { where: { id: { [Op.in]: payrollIds }, status: 'Paid' } }
+          { where: { id: { [Op.in]: validPayrollIds }, status: 'Paid' } }
         );
         resetPayrollCount = updated;
-      } else if (month && year) {
+      } else if (month !== undefined && year !== undefined && month !== '' && year !== '') {
+        const m = Number(month);
+        const y = Number(year);
+        if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2100) {
+          return res.status(400).json({ success: false, message: 'Tháng hoặc năm reset không hợp lệ' });
+        }
         const [updated] = await Payroll.update(
           { status: 'Approved', paymentDate: null, transactionRef: null },
-          { where: { periodMonth: Number(month), periodYear: Number(year), status: 'Paid' } }
+          { where: { periodMonth: m, periodYear: y, status: 'Paid' } }
         );
         resetPayrollCount = updated;
       }
 
-      if (Array.isArray(advanceIds) && advanceIds.length > 0) {
+      if (validAdvanceIds.length > 0) {
         const [updatedAdv] = await AdvanceRequest.update(
           { isPaid: false, paymentDate: null },
-          { where: { id: { [Op.in]: advanceIds }, isPaid: true } }
+          { where: { id: { [Op.in]: validAdvanceIds }, isPaid: true } }
         );
         resetAdvanceCount = updatedAdv;
       }
 
-      res.json({
+      return res.json({
         success: true,
         resetPayrollCount,
         resetAdvanceCount,
@@ -409,7 +454,7 @@ class SepayController {
       });
     } catch (error) {
       console.error('[SePay Sandbox Reset] Lỗi:', error);
-      res.status(500).json({ success: false, message: 'Không thể reset trạng thái Sandbox', error: error.message });
+      return res.status(500).json({ success: false, message: 'Không thể reset trạng thái Sandbox' });
     }
   }
 }

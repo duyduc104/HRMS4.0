@@ -105,9 +105,34 @@ function buildMonthBuckets({ months = 6, includeCurrentMonth = true, specificMon
 }
 
 // Ham nay dung de xu ly hoi dap thong minh voi AI Agent, dieu phoi Function Calling tra cuu du lieu va sinh ChatOps
-async function handleAIQuery(userId, userMessage, userRoles = [], history = [], currentPath = '') {
+async function handleAIQuery(userId, userMessage, userRoles = [], history = [], currentPath = '', notifications = []) {
   if (!ai) {
     return "Hệ thống AI chưa được cấu hình API Key. Vui lòng liên hệ Admin cấu hình GEMINI_API_KEY.";
+  }
+
+  let currentEmployee = null;
+  try {
+    currentEmployee = await Employee.findByPk(userId, {
+      attributes: ['id', 'fullName', 'username', 'department', 'email']
+    });
+  } catch (empErr) {
+    console.warn('[AIService] Không tải được thông tin nhân viên:', empErr.message);
+  }
+
+  const empFullName = currentEmployee?.fullName || 'Nhân viên';
+  const empDepartment = currentEmployee?.department || 'Chưa phân phòng';
+  const empUsername = currentEmployee?.username || '';
+
+  let notificationsContext = 'Người dùng hiện chưa có thông báo realtime nào trong phiên này.';
+  if (Array.isArray(notifications) && notifications.length > 0) {
+    const lines = notifications.map((n, idx) => {
+      const statusLabel = n.read ? 'Đã đọc' : 'CHƯA ĐỌC';
+      const metaStr = n.actionMeta && Object.keys(n.actionMeta).length > 0
+        ? ` | metadata=${JSON.stringify(n.actionMeta)}`
+        : '';
+      return `${idx + 1}. [id=${n.id}] [${statusLabel}] [type=${n.type}] Tiêu đề: "${n.title}" | Nội dung: "${n.message}" | Link: "${n.link || '/'}" | Lúc: "${n.time}"${metaStr}`;
+    });
+    notificationsContext = `DANH SÁCH THÔNG BÁO REALTIME CỦA NGƯỜI DÙNG (xếp từ mới nhất đến cũ nhất):\n${lines.join('\n')}`;
   }
 
   const isAdmin = userRoles.includes('admin') || userRoles.includes('hr_manager');
@@ -160,12 +185,14 @@ async function handleAIQuery(userId, userMessage, userRoles = [], history = [], 
 QUAN TRỌNG: Bạn được phép trả lời và hỗ trợ MỌI VẤN ĐỀ, tính năng, và dữ liệu thuộc phạm vi hệ thống HRMS này. CHỈ TỪ CHỐI các câu hỏi hoàn toàn không liên quan đến công việc hoặc dự án (ví dụ: toán học đố vui, lịch sử thế giới, lập trình chung, thơ ca...).
 KHI CUNG CẤP DỮ LIỆU: Bạn PHẢI KIỂM TRA QUYỀN (Roles) của người dùng hiện tại một cách khắt khe. Bất cứ dữ liệu nào trong hệ thống đều có thể được hỏi, nhưng nếu người dùng không đủ quyền (ví dụ: nhân viên thường muốn xem lương người khác, hoặc xem log bảo mật của admin), hãy từ chối lịch sự và báo rằng họ không có quyền truy cập thông tin này.
 
-Bạn đang trò chuyện với một người dùng có các quyền: ${userRoles.join(', ')}.
+Bạn đang trò chuyện với nhân viên: Họ tên="${empFullName}", Tài khoản="${empUsername}", Phòng ban="${empDepartment}", Quyền=[${userRoles.join(', ')}].
 Thời gian hiện tại của hệ thống (giờ Việt Nam UTC+7) là: ${new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' })} (hãy dùng thông tin này khi người dùng hỏi về ngày tháng năm).
 ${currentPath ? `Ngữ cảnh màn hình hiện tại của người dùng là: ${currentPath}. Nếu câu hỏi liên quan đến nội dung màn hình hiện tại, hãy cân nhắc sử dụng các tool tương ứng (ví dụ: đang ở /events thì dùng get_my_events) để lấy dữ liệu trang đó.` : ''}
 
+${notificationsContext}
+
 CÁC QUY TẮC QUAN TRỌNG:
-1. Nếu bạn phát hiện người dùng đi muộn (dựa vào tool get_attendance_today), hãy nhắc nhở và GỢI Ý họ tạo đơn giải trình chấm công (bạn có tool create_attendance_explanation).
+1. Nếu bạn phát hiện người dùng đi muộn (dựa vào tool get_attendance_today hoặc thông báo realtime), hãy nhắc nhở và GỢI Ý họ mở chức năng giải trình chấm công. LƯU Ý: Chỉ gọi trực tiếp tool \`create_attendance_explanation\` khi người dùng ĐÃ NÊU RÕ LÝ DO CỤ THỂ và yêu cầu nộp đơn ngay; nếu chưa có lý do hoặc người dùng muốn mở trang giải trình theo thông báo, BẮT BUỘC dùng khối \`chatops\` loại \`execute_notification\` (hoặc \`prefill_explanation\`) để điều hướng vào biểu mẫu giải trình và để trống ô \`reason: ""\` cho nhân viên tự điền!
 2. Khi người dùng muốn xem thời tiết hoặc đọc báo, hãy tự động gọi tool get_weather hoặc get_news.
 3. Nếu người dùng muốn nhắc nhở, gửi email vào giờ cụ thể, hãy gọi tool schedule_email. Nếu người dùng muốn lên lịch họp (meeting), hãy gọi tool schedule_meeting.
 4. Quyền Quản Lý: Nếu user là manager hoặc admin, họ có thể hỏi số liệu chung (hôm nay ai đi muộn, ai nghỉ, tổng lương). Hãy gọi các tool manager_. Nếu họ không có quyền, từ chối nhẹ nhàng.
@@ -212,6 +239,37 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
       { "name": "T07/2026", "value": 4 },
       { "name": "T08/2026", "value": 7 }
     ]
+  }
+}
+\`\`\`
+
+3. ĐỌC VÀ THỰC HIỆN THÔNG BÁO REALTIME (RẤT QUAN TRỌNG):
+- Bạn có toàn quyền đọc \`DANH SÁCH THÔNG BÁO REALTIME CỦA NGƯỜI DÙNG\` ở trên.
+- Khi người dùng hỏi "Tôi có thông báo gì không?", "Đọc thông báo mới cho tôi": hãy tóm tắt rõ ràng các thông báo (ưu tiên CHƯA ĐỌC) và hỏi xem họ có muốn thực hiện ngay nội dung thông báo đó không.
+- Khi người dùng yêu cầu **thực hiện / xử lý nội dung thông báo** (VD: "Thực hiện thông báo vừa nhận", "Xử lý thông báo mới nhất", "Vào giải trình theo thông báo", "Mở form giải trình giúp tôi") HOẶC muốn vào tạo giải trình/đơn nghỉ mà chưa nêu lý do:
+  + Nếu thông báo liên quan đến **cảnh báo chấm công / nhắc giải trình đi muộn / quên chấm công / đơn giải trình bị từ chối**: Nếu chưa biết chính xác ngày hoặc giờ check-in vi phạm từ thông báo, hãy gọi tool \`get_unexplained_attendance_violations\` để lấy ngày và giờ thực tế gần nhất. Sau đó trả về khối mã \`chatops\` với \`"type": "execute_notification"\`, \`"actionType": "prefill_explanation"\`, \`"autoNavigate": true\`, điền sẵn \`employeeName\`, \`department\`, \`date\` (YYYY-MM-DD), \`recordedTime\`, \`proposedCheckIn\` ("08:00"), \`proposedCheckOut\` ("17:00"), \`explanationType\` ("Late" | "Missing_Punch" | "Leave_Early"), nhưng **TUYỆT ĐỐI BẮT BUỘC ĐỂ \`"reason": ""\` LÀ CHUỖI RỖNG** để nhân viên tự tay nhập lý do thực tế!
+  + Nếu thông báo là **đơn nghỉ phép bị từ chối cần tạo lại**: dùng \`"actionType": "prefill_leave"\`, \`"targetPath": "/leave?tab=my-leave"\`, điền sẵn \`employeeName\`, \`department\`, \`leaveType\`, \`startDate\`, \`endDate\`, và **BẮT BUỘC ĐỂ \`"reason": ""\` TRỐNG**.
+  + Nếu thông báo là **Quản lý cần duyệt đơn giải trình / đơn nghỉ phép**: dùng \`"actionType": "review_explanation"\` (\`"/leave?tab=explanation-approval"\`) hoặc \`"actionType": "review_leave"\` (\`"/leave?tab=approval"\`).
+  + Các thông báo khác (Mời họp, Chính sách mới, Tin nhắn, Bảng lương, Bảo mật): dùng \`"actionType": "navigate"\` và đặt \`"targetPath"\` là \`link\` tương ứng của thông báo (nếu link là Google Meet \`https://...\` thì đặt \`"targetPath": "/events"\` và \`"externalUrl": "<link meet>"\`).
+  + Mẫu khối \`chatops\` chuẩn để hệ thống tự động mở trang và điền sẵn thông tin:
+\`\`\`chatops
+{
+  "type": "execute_notification",
+  "autoNavigate": true,
+  "notificationId": "id_thong_bao_neu_co",
+  "actionType": "prefill_explanation",
+  "targetPath": "/leave?tab=my-explanation",
+  "title": "Mở biểu mẫu Giải trình chấm công",
+  "prefill": {
+    "employeeName": "${empFullName}",
+    "department": "${empDepartment}",
+    "date": "2026-12-16",
+    "recordedTime": "Check-in lúc 08:25 (Đi muộn)",
+    "proposedCheckIn": "08:00",
+    "proposedCheckOut": "17:00",
+    "explanationType": "Late",
+    "reason": "",
+    "notificationTitle": "Cảnh báo vi phạm chấm công"
   }
 }
 \`\`\``,
@@ -272,6 +330,11 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
                   },
                   required: ["date"]
                 }
+              },
+              {
+                name: "get_unexplained_attendance_violations",
+                description: "Lấy danh sách các ngày đi muộn, quên chấm công ra hoặc vắng mặt gần đây của nhân viên chưa nộp đơn giải trình (kèm giờ check-in/check-out thực tế và họ tên/phòng ban) để chuẩn bị điền sẵn form giải trình.",
+                parameters: { type: "OBJECT", properties: {} }
               },
               {
                 name: "create_attendance_explanation",
@@ -450,7 +513,7 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
         const rangeStart = buckets[0].startDate;
         const rangeEnd = buckets[buckets.length - 1].endDate;
 
-        const [attRows, payRows, leaveRows] = await Promise.all([
+        const [attRows, payRows, leaveRows, approvedExpRows] = await Promise.all([
           Attendance.findAll({
             where: { employeeId: userId, date: { [Op.between]: [rangeStart, rangeEnd] } },
             attributes: ['date', 'status']
@@ -469,12 +532,22 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
               startDate: { [Op.lte]: rangeEnd },
               endDate: { [Op.gte]: rangeStart }
             }
+          }),
+          AttendanceExplanation.findAll({
+            where: {
+              employeeId: userId,
+              status: 'Approved',
+              date: { [Op.between]: [rangeStart, rangeEnd] }
+            },
+            attributes: ['date']
           })
         ]);
 
+        const approvedExpSet = new Set(approvedExpRows.map((e) => String(e.date)));
+
         const monthlyStats = buckets.map((b) => {
           const monthAtt = attRows.filter((a) => String(a.date).startsWith(b.key));
-          const lateCount = monthAtt.filter((a) => a.status === 'Late').length;
+          const lateCount = monthAtt.filter((a) => a.status === 'Late' && !approvedExpSet.has(String(a.date))).length;
           const presentDays = monthAtt.filter((a) => ['Present', 'Late', 'Half-day'].includes(a.status)).length;
           const pay = payRows.find((p) => Number(p.periodMonth) === b.month && Number(p.periodYear) === b.year);
           const leaveDays = calculateLeaveDays(leaveRows, new Date(`${b.startDate}T00:00:00`), new Date(`${b.endDate}T23:59:59`));
@@ -505,11 +578,65 @@ TÍNH NĂNG CHATOPS (QUAN TRỌNG):
         const lastDay = new Date(y, m, 0).getDate();
         const startOfMonth = `${yearStr}-${monthStr}-01`;
         const endOfMonth = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, '0')}`;
-        const lateCount = await Attendance.count({ where: { employeeId: userId, date: { [Op.between]: [startOfMonth, endOfMonth] }, status: 'Late' } });
+        const [lateRows, approvedExps] = await Promise.all([
+          Attendance.findAll({
+            where: { employeeId: userId, date: { [Op.between]: [startOfMonth, endOfMonth] }, status: 'Late' },
+            attributes: ['date']
+          }),
+          AttendanceExplanation.findAll({
+            where: { employeeId: userId, date: { [Op.between]: [startOfMonth, endOfMonth] }, status: 'Approved' },
+            attributes: ['date']
+          })
+        ]);
+        const approvedDates = new Set(approvedExps.map((e) => String(e.date)));
+        const lateCount = lateRows.filter((r) => !approvedDates.has(String(r.date))).length;
         functionResult = { late_count: lateCount, month: m };
       } else if (call.name === 'check_missing_punch') {
         const att = await Attendance.findOne({ where: { employeeId: userId, date: args.date } });
         functionResult = att ? { status: att.status, checkIn: att.checkInTime, checkOut: att.checkOutTime } : { error: `Không có dữ liệu chấm công ngày ${args.date}` };
+      } else if (call.name === 'get_unexplained_attendance_violations') {
+        const todayVN = getVietnamDate();
+        const lookbackDate = getVietnamDate(new Date(Date.now() - 45 * 86400000));
+        const [issues, explanations] = await Promise.all([
+          Attendance.findAll({
+            where: {
+              employeeId: userId,
+              date: { [Op.between]: [lookbackDate, todayVN] },
+              [Op.or]: [
+                { status: { [Op.in]: ['Late', 'Absent'] } },
+                { checkInTime: { [Op.ne]: null }, checkOutTime: null, date: { [Op.lt]: todayVN } }
+              ]
+            },
+            order: [['date', 'DESC']],
+            limit: 10
+          }),
+          AttendanceExplanation.findAll({
+            where: {
+              employeeId: userId,
+              date: { [Op.between]: [lookbackDate, todayVN] },
+              status: { [Op.ne]: 'Rejected' }
+            },
+            attributes: ['date', 'status', 'type']
+          })
+        ]);
+        const explainedSet = new Set(explanations.map((e) => String(e.date)));
+        const unexplained = issues
+          .filter((r) => !explainedSet.has(String(r.date)))
+          .map((r) => ({
+            date: r.date,
+            status: r.status,
+            checkInTime: r.checkInTime ? new Date(r.checkInTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null,
+            checkOutTime: r.checkOutTime ? new Date(r.checkOutTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null,
+            suggestedExplanationType: r.status === 'Late' ? 'Late' : 'Missing_Punch'
+          }));
+        functionResult = {
+          employeeName: empFullName,
+          department: empDepartment,
+          today: todayVN,
+          unexplainedCount: unexplained.length,
+          latestUnexplained: unexplained[0] || null,
+          records: unexplained
+        };
       } else if (call.name === 'create_attendance_explanation') {
         try {
           const monthStr = String(args.date || '').substring(0, 7);
@@ -1055,8 +1182,9 @@ JSON trả về:
 3. Nếu người dùng muốn TẠO ĐƠN GIẢI TRÌNH CHẤM CÔNG cụ thể (đi muộn, quên chấm công, về sớm kèm ngày/lý do):
 - type: "Late" (đi muộn/trễ), "Missing_Punch" (quên chấm công/quên check-in/check-out), "Leave_Early" (về sớm).
 - date: "YYYY-MM-DD" (mặc định hôm nay "${todayDateVN}" nếu không nói rõ ngày).
+- reason: chỉ điền nếu người dùng nói rõ lý do, nếu người dùng KHÔNG nói lý do thì bắt buộc để chuỗi rỗng "".
 JSON trả về:
-{ "intent": "explanation_request", "date": "${todayDateVN}", "type": "Late", "reason": "<lý do>" }
+{ "intent": "explanation_request", "date": "${todayDateVN}", "type": "Late", "reason": "<lý do hoặc chuỗi rỗng>" }
 
 4. Nếu người dùng muốn TÌM KIẾM nhân viên, đồng nghiệp, nhắn tin cho ai đó, hoặc tìm từ khóa chung:
 JSON trả về:

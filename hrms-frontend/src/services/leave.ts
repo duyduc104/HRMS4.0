@@ -40,7 +40,13 @@ export const leaveServices = {
     return response.data;
   },
   // Ham nay dung de tao don giai trinh cham cong cho mot ngay cu the (gioi han toi da 3 lan/thang)
-  createExplanation: async (data: { date: string; type: string; reason: string }) => {
+  createExplanation: async (data: {
+    date: string;
+    type: string;
+    reason: string;
+    proposedCheckIn?: string;
+    proposedCheckOut?: string;
+  }) => {
     const response = await api.post('/leaves/explanations', data);
     return response.data;
   },

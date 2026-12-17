@@ -17,7 +17,7 @@ const aiQueue = new Queue('ai-chat-queue', process.env.REDIS_URL || 'redis://127
 
 // Ham nay dung de xu ly cac task trong hang doi: phan tich bat thuong web log hoac sinh hoi dap AI chat cho Web/Telegram
 aiQueue.process(async (job) => {
-  const { source, userId, content, userRoles, history, chatId, currentPath } = job.data;
+  const { source, userId, content, userRoles, history, chatId, currentPath, notifications } = job.data;
   
   try {
     console.log(`[AI Queue] Đang xử lý task từ ${source} cho user ${job.data.employeeId || userId}`);
@@ -75,7 +75,7 @@ Trả về JSON:
       return;
     }
 
-    const aiResponse = await handleAIQuery(userId, content, userRoles, history, currentPath);
+    const aiResponse = await handleAIQuery(userId, content, userRoles, history, currentPath, notifications);
 
     if (source === 'web') {
       // 1. Lưu tin nhắn của AI vào CSDL
